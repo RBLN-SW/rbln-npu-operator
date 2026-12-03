@@ -31,7 +31,7 @@ func recordNodeStateMetrics(s *ClusterUpgradeState) {
 	}
 }
 
-func (m *ClusterUpgradeStateManagerImpl) ApplyState(ctx context.Context, s *ClusterUpgradeState, policy *v1beta1.DriverUpgradePolicySpec, deviceClass string, validation ValidationOptions) error {
+func (m *ClusterUpgradeStateManagerImpl) ApplyState(ctx context.Context, s *ClusterUpgradeState, policy *v1beta1.DriverUpgradePolicySpec, selection EvictionSelection, validation ValidationOptions) error {
 	if s == nil {
 		return errors.New("currentState should not be empty")
 	}
@@ -54,7 +54,7 @@ func (m *ClusterUpgradeStateManagerImpl) ApplyState(ctx context.Context, s *Clus
 		{"admission", func() error { return m.ProcessUpgradeRequiredNodes(ctx, s, policy) }},
 		{"cordon", func() error { return m.ProcessCordonRequiredNodes(ctx, s) }},
 		{"completion", func() error { return m.ProcessWaitForJobsRequiredNodes(ctx, s, policy.WaitForCompletion) }},
-		{"eviction", func() error { return m.ProcessPodDeletionRequiredNodes(ctx, s, policy.PodDeletion, deviceClass) }},
+		{"eviction", func() error { return m.ProcessPodDeletionRequiredNodes(ctx, s, policy.PodDeletion, selection) }},
 		{"restart", func() error { return m.ProcessPodRestartNodes(ctx, s, int64(policy.PodRestartTimeoutSeconds)) }},
 		{"validation", func() error { return m.ProcessValidationRequiredNodes(ctx, s, validation) }},
 		{"uncordon", func() error { return m.ProcessUncordonRequiredNodes(ctx, s) }},

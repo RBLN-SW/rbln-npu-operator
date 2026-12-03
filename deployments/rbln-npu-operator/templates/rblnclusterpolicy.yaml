@@ -6,6 +6,10 @@ metadata:
   name: rbln-cluster-policy
 spec:
   workloadType: {{ .Values.workloadType | quote }}
+  {{- with .Values.npuResourceFilter }}
+  npuResourceFilter:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
   rds:
     enabled: {{ .Values.rds.enabled }}
     {{- with .Values.rds.deviceSelection }}

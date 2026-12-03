@@ -27,6 +27,10 @@ import (
 // +kubebuilder:validation:XValidation:rule="!(has(self.draKubeletPlugin) && self.draKubeletPlugin.enabled && self.sandboxDevicePlugin.enabled)",message="sandboxDevicePlugin.enabled and draKubeletPlugin.enabled are mutually exclusive: both advertise the same vfio-pci NPUs on vm-passthrough nodes"
 // +kubebuilder:validation:XValidation:rule="!(has(self.draKubeletPlugin) && self.draKubeletPlugin.enabled && self.devicePlugin.enabled)",message="devicePlugin.enabled and draKubeletPlugin.enabled are mutually exclusive: both advertise the same NPUs as rebellions.ai/npu on container nodes"
 type RBLNClusterPolicySpec struct {
+	// NPUResourceFilter excludes exact names from NPU inventory and workload detection.
+	// +optional
+	NPUResourceFilter NPUResourceFilterSpec `json:"npuResourceFilter,omitempty"`
+
 	// WorkloadType specifies the type of default workload.
 	// +kubebuilder:validation:Enum=container;vm-passthrough
 	// +kubebuilder:validation:Optional
@@ -79,6 +83,14 @@ type RBLNClusterPolicySpec struct {
 	// +kubebuilder:validation:Optional
 	// +operator-sdk:csv:customresourcedefinitions:type=spec,displayName="RDS",xDescriptors="urn:alm:descriptor:com.tectonic.ui:advanced"
 	RDS RBLNRDSSpec `json:"rds,omitempty"`
+}
+
+// NPUResourceFilterSpec applies to device configuration and driver upgrades.
+type NPUResourceFilterSpec struct {
+	// ExcludedExtendedResources removes exact, case-sensitive extended resource names.
+	ExcludedExtendedResources []string `json:"excludedExtendedResources,omitempty"`
+	// ExcludedDRADrivers removes allocations and inventory advertised by these exact DRA drivers.
+	ExcludedDRADrivers []string `json:"excludedDRADrivers,omitempty"`
 }
 
 // +kubebuilder:object:root=true
