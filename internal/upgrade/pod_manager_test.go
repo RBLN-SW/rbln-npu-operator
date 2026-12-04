@@ -22,6 +22,7 @@ import (
 
 	"github.com/RBLN-SW/rbln-npu-operator/api/v1beta1"
 	"github.com/RBLN-SW/rbln-npu-operator/internal/consts"
+	"github.com/RBLN-SW/rbln-npu-operator/internal/npuusage"
 )
 
 func TestGetPodDriverConfigDigest(t *testing.T) {
@@ -251,7 +252,7 @@ func TestSchedulePodEviction(t *testing.T) {
 	dsOwner := &metav1.OwnerReference{APIVersion: "apps/v1", Kind: "DaemonSet", Name: "npu-ds", UID: "ds-uid", Controller: &isController}
 	npuDS := &appsv1.DaemonSet{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "npu-ds"}}
 
-	npuFilter := func(pod corev1.Pod) bool {
+	npuFilter := func(pod corev1.Pod, _ npuusage.Filter) bool {
 		if pod.Status.Phase != corev1.PodRunning {
 			return false
 		}
@@ -492,7 +493,7 @@ func TestSchedulePodEviction(t *testing.T) {
 
 			spec := tc.spec
 			err := pm.SchedulePodEviction(context.Background(), &PodManagerConfig{
-				Nodes: []*corev1.Node{node}, DeletionSpec: &spec, NPUDeviceClass: npuDeviceClass,
+				Nodes: []*corev1.Node{node}, DeletionSpec: &spec, EvictionSelection: EvictionSelection{DeviceClass: npuDeviceClass},
 			})
 			if err != nil {
 				t.Fatalf("SchedulePodEviction: %v", err)
@@ -540,7 +541,7 @@ func TestTransientPodListErrorMustRetry(t *testing.T) {
 	cs.PrependReactor("list", "pods", func(k8stesting.Action) (bool, runtime.Object, error) {
 		return true, nil, apierrors.NewServiceUnavailable("transient API outage")
 	})
-	pm := NewPodManager(cs, m.nodeUpgradeStateProvider, func(corev1.Pod) bool { return true })
+	pm := NewPodManager(cs, m.nodeUpgradeStateProvider, func(corev1.Pod, npuusage.Filter) bool { return true })
 	if err := pm.SchedulePodEviction(context.Background(), &PodManagerConfig{Nodes: []*corev1.Node{n.Node}, DeletionSpec: &v1beta1.PodDeletionSpec{TimeoutSeconds: 1}}); err != nil {
 		t.Fatal(err)
 	}
@@ -558,7 +559,7 @@ func TestOmittedDeletionPolicyDoesNotImplicitlyProceed(t *testing.T) {
 	m := newTestManager(t)
 	n := newNodeUpgradeState("worker", UpgradeStatePodDeletionRequired, "rev1")
 	registerNodes(t, m, n.Node)
-	pm := NewPodManager(k8sfake.NewClientset(), m.nodeUpgradeStateProvider, func(corev1.Pod) bool { return true })
+	pm := NewPodManager(k8sfake.NewClientset(), m.nodeUpgradeStateProvider, func(corev1.Pod, npuusage.Filter) bool { return true })
 	err := pm.SchedulePodEviction(context.Background(), &PodManagerConfig{Nodes: []*corev1.Node{n.Node}})
 	waitEvictionFinished(t, pm, n.Node.Name)
 	if err == nil {
@@ -616,7 +617,7 @@ func TestPodArrivingAfterDrainSelectionDoesNotCausePolicySkip(t *testing.T) {
 		}
 		return true, snapshot, nil
 	})
-	pm := NewPodManager(cs, m.nodeUpgradeStateProvider, func(p corev1.Pod) bool { return p.Status.Phase == corev1.PodRunning })
+	pm := NewPodManager(cs, m.nodeUpgradeStateProvider, func(p corev1.Pod, _ npuusage.Filter) bool { return p.Status.Phase == corev1.PodRunning })
 	if err := pm.SchedulePodEviction(ctx, &PodManagerConfig{
 		Nodes: []*corev1.Node{n.Node}, DeletionSpec: &v1beta1.PodDeletionSpec{Force: true, TimeoutSeconds: 1},
 	}); err != nil {
@@ -644,9 +645,9 @@ func TestEvictionBatchResolvesDeviceClassesOnce(t *testing.T) {
 	two := newNodeUpgradeState("worker-two", UpgradeStatePodDeletionRequired, "rev1")
 	registerNodes(t, m, one.Node, two.Node)
 	cs := k8sfake.NewClientset()
-	pm := NewPodManager(cs, m.nodeUpgradeStateProvider, func(corev1.Pod) bool { return false })
+	pm := NewPodManager(cs, m.nodeUpgradeStateProvider, func(corev1.Pod, npuusage.Filter) bool { return false })
 	if err := pm.SchedulePodEviction(context.Background(), &PodManagerConfig{
-		Nodes: []*corev1.Node{one.Node, two.Node}, DeletionSpec: &v1beta1.PodDeletionSpec{}, NPUDeviceClass: "npu.example.com",
+		Nodes: []*corev1.Node{one.Node, two.Node}, DeletionSpec: &v1beta1.PodDeletionSpec{}, EvictionSelection: EvictionSelection{DeviceClass: "npu.example.com"},
 	}); err != nil {
 		t.Fatal(err)
 	}

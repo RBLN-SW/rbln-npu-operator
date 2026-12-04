@@ -32,6 +32,7 @@ func TestDeviceConfigManagerPatch(t *testing.T) {
 	ctx := context.Background()
 
 	owner := newDeviceConfigManagerOwner()
+	owner.Spec.NPUResourceFilter.ExcludedExtendedResources = []string{"rebellions.ai/npu-vf1"}
 	name := consts.RBLNBaseName + "-" + consts.RBLNDeviceConfigManagerName
 	p := NewDeviceConfigManagerPatcher(c, logf.Log, testNamespace, &owner.Spec, scheme, "")
 
@@ -85,6 +86,9 @@ func TestDeviceConfigManagerPatch(t *testing.T) {
 	}
 
 	mainContainer := ds.Spec.Template.Spec.Containers[0]
+	if got := envValue(mainContainer.Env, "NPU_RESOURCE_FILTER"); got != `{"excludedExtendedResources":["rebellions.ai/npu-vf1"]}` {
+		t.Fatalf("filter env = %q", got)
+	}
 	assertContainerImage(t, mainContainer, "rebellions/k8s-device-config-manager", "v0.1.0")
 	if !slices.Equal(mainContainer.Args, []string{"reconcile-partition-state"}) {
 		t.Fatalf("container args = %v, want [reconcile-partition-state]", mainContainer.Args)

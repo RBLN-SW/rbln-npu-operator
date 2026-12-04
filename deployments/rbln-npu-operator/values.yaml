@@ -8,6 +8,11 @@ nameOverride: rbln-npu-operator
 # Workload type: "container" (default) or "vm-passthrough".
 workloadType: container
 
+# Exact, case-sensitive exclusions for NPU inventory and workload detection.
+npuResourceFilter:
+  excludedExtendedResources: []
+  excludedDRADrivers: []
+
 # Create these secrets in the release namespace before installation. Each RBLN
 # component combines them with its own pull secrets (driver defaults to drivercred).
 # Include any pull credentials the Pod previously inherited from its ServiceAccount.

@@ -3,6 +3,7 @@
 package drivermanager
 
 import (
+	"encoding/json"
 	"strconv"
 
 	corev1 "k8s.io/api/core/v1"
@@ -22,7 +23,8 @@ type NPUPodEvictionPolicy struct {
 	DeleteEmptyDirData bool
 	// DeviceClass names the container-mode DRA DeviceClass whose claims mark a
 	// pod as an NPU consumer.
-	DeviceClass string
+	DeviceClass    string
+	ResourceFilter rblnv1beta1.NPUResourceFilterSpec
 }
 
 // ResolveNPUPodEvictionPolicy reads the policy off the cluster policy spec.
@@ -36,6 +38,7 @@ func ResolveNPUPodEvictionPolicy(spec *rblnv1beta1.RBLNClusterPolicySpec) NPUPod
 	if spec == nil {
 		return policy
 	}
+	policy.ResourceFilter = spec.NPUResourceFilter
 	upgradePolicy := spec.Driver.UpgradePolicy
 	if upgradePolicy == nil || upgradePolicy.PodDeletion == nil {
 		return policy
@@ -49,10 +52,20 @@ func ResolveNPUPodEvictionPolicy(spec *rblnv1beta1.RBLNClusterPolicySpec) NPUPod
 // binds, with its eviction switched on. Both init containers render exactly
 // this list, so the two cannot drift apart.
 func NPUPodEvictionEnv(policy NPUPodEvictionPolicy) []corev1.EnvVar {
-	return []corev1.EnvVar{
+	env := []corev1.EnvVar{
 		{Name: "ENABLE_NPU_POD_EVICTION", Value: "true"},
 		{Name: "NPU_POD_EVICTION_FORCE", Value: strconv.FormatBool(policy.Force)},
 		{Name: "NPU_POD_EVICTION_DELETE_EMPTYDIR_DATA", Value: strconv.FormatBool(policy.DeleteEmptyDirData)},
 		{Name: "NPU_POD_EVICTION_DEVICE_CLASS", Value: policy.DeviceClass},
 	}
+	return append(env, ResourceFilterEnv(policy.ResourceFilter)...)
+}
+
+// ResourceFilterEnv is shared by the device and driver manager pod templates.
+func ResourceFilterEnv(filter rblnv1beta1.NPUResourceFilterSpec) []corev1.EnvVar {
+	if len(filter.ExcludedExtendedResources) == 0 && len(filter.ExcludedDRADrivers) == 0 {
+		return nil
+	}
+	value, _ := json.Marshal(filter) // the filter contains only lists of strings
+	return []corev1.EnvVar{{Name: "NPU_RESOURCE_FILTER", Value: string(value)}}
 }

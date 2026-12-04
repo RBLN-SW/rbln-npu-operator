@@ -18,6 +18,7 @@ import (
 
 	"github.com/RBLN-SW/rbln-npu-operator/api/v1beta1"
 	"github.com/RBLN-SW/rbln-npu-operator/internal/consts"
+	"github.com/RBLN-SW/rbln-npu-operator/internal/npuusage"
 )
 
 type PodManagerInterface interface {
@@ -37,9 +38,14 @@ type PodManagerConfig struct {
 	Nodes                 []*corev1.Node
 	DeletionSpec          *v1beta1.PodDeletionSpec
 	WaitForCompletionSpec *v1beta1.WaitForCompletionSpec
-	NPUDeviceClass        string
+	EvictionSelection
 }
-type PodDeletionFilter func(corev1.Pod) bool
+type EvictionSelection struct {
+	DeviceClass string
+	Filter      npuusage.Filter
+}
+
+type PodDeletionFilter func(corev1.Pod, npuusage.Filter) bool
 
 func NewPodManager(k kubernetes.Interface, p *NodeUpgradeStateProvider, f PodDeletionFilter) *PodManager {
 	return &PodManager{k8sInterface: k, nodeUpgradeStateProvider: p, podDeletionFilter: f}
@@ -184,9 +190,9 @@ func (m *PodManager) SchedulePodEviction(ctx context.Context, cfg *PodManagerCon
 	spec := *cfg.DeletionSpec
 	// Class names are immutable for this batch. Claim verdicts remain local
 	// to each worker because their cache is not safe for concurrent use.
-	deviceClasses := resolveNPUDeviceClasses(ctx, m.k8sInterface, cfg.NPUDeviceClass)
+	deviceClasses := resolveNPUDeviceClasses(ctx, m.k8sInterface, cfg.EvictionSelection)
 	m.schedule(ctx, cfg.Nodes, func(ctx context.Context, n *corev1.Node) error {
-		if err := m.evictNodePods(ctx, n, &spec, deviceClasses); err != nil {
+		if err := m.evictNodePods(ctx, n, &spec, deviceClasses, cfg.Filter); err != nil {
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
@@ -203,11 +209,11 @@ func (m *PodManager) SchedulePodEviction(ctx context.Context, cfg *PodManagerCon
 	return nil
 }
 
-func (m *PodManager) evictNodePods(ctx context.Context, n *corev1.Node, spec *v1beta1.PodDeletionSpec, deviceClasses []string) error {
+func (m *PodManager) evictNodePods(ctx context.Context, n *corev1.Node, spec *v1beta1.PodDeletionSpec, deviceClasses []string, filter npuusage.Filter) error {
 	logger := log.FromContext(ctx).WithValues("node", n.Name)
-	matcher := newNPUClaimMatcher(m.k8sInterface, deviceClasses)
+	matcher := newNPUClaimMatcher(m.k8sInterface, deviceClasses, filter)
 	matches := func(p corev1.Pod) bool {
-		return (m.podDeletionFilter != nil && m.podDeletionFilter(p)) || matcher.holdsNPUClaim(ctx, &p)
+		return (m.podDeletionFilter != nil && m.podDeletionFilter(p, filter)) || matcher.holdsNPUClaim(ctx, &p)
 	}
 	selectHeld := func() ([]corev1.Pod, error) {
 		list, err := m.ListPods(ctx, "", n.Name)

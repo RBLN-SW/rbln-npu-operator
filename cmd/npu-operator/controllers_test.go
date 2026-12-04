@@ -5,6 +5,8 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
+
+	"github.com/RBLN-SW/rbln-npu-operator/internal/npuusage"
 )
 
 func TestUpgradeResourceFilter(t *testing.T) {
@@ -45,7 +47,7 @@ func TestUpgradeResourceFilter(t *testing.T) {
 			} else {
 				p.Spec.Containers = []corev1.Container{c}
 			}
-			if got := npuPodSpecFilter(p); got != tc.want {
+			if got := npuPodSpecFilter(p, npuusage.Filter{}); got != tc.want {
 				t.Fatalf("npuPodSpecFilter = %v, want %v", got, tc.want)
 			}
 		})

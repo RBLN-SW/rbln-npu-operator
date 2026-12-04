@@ -14,6 +14,8 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	k8sfake "k8s.io/client-go/kubernetes/fake"
 	k8stesting "k8s.io/client-go/testing"
+
+	"github.com/RBLN-SW/rbln-npu-operator/internal/npuusage"
 )
 
 const (
@@ -105,6 +107,7 @@ func TestNPUDeviceClassNames(t *testing.T) {
 				deviceClass(npuDeviceClass, nil),
 				deviceClass("npu-shared.example.com", strPtr("rebellions.ai/npu")),
 				deviceClass("gpu.example.com", strPtr("example.com/gpu")),
+				deviceClass("rdma.example.com", strPtr("rebellions.ai/RDMA")),
 			},
 			want: append(slices.Clone(operatorDeviceClasses), "npu-shared.example.com"),
 		},
@@ -123,7 +126,7 @@ func TestNPUDeviceClassNames(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			clientset := k8sfake.NewClientset(tc.classes...)
 
-			got, err := npuDeviceClassNames(context.Background(), clientset, tc.npuDeviceClass)
+			got, err := npuDeviceClassNames(context.Background(), clientset, EvictionSelection{DeviceClass: tc.npuDeviceClass})
 			if err != nil {
 				t.Fatalf("npuDeviceClassNames: %v", err)
 			}
@@ -142,7 +145,7 @@ func TestNPUDeviceClassNamesPropagatesListFailure(t *testing.T) {
 				schema.GroupResource{Group: "resource.k8s.io", Resource: "deviceclasses"}, "")
 		})
 
-	_, err := npuDeviceClassNames(context.Background(), clientset, npuDeviceClass)
+	_, err := npuDeviceClassNames(context.Background(), clientset, EvictionSelection{DeviceClass: npuDeviceClass})
 	if !apierrors.IsNotFound(err) {
 		t.Fatalf("err = %v, want a NotFound the caller can recognize as a cluster without DRA", err)
 	}
@@ -176,7 +179,7 @@ func TestResolveNPUDeviceClasses(t *testing.T) {
 					return true, nil, tc.listErr
 				})
 
-			got := resolveNPUDeviceClasses(context.Background(), clientset, npuDeviceClass)
+			got := resolveNPUDeviceClasses(context.Background(), clientset, EvictionSelection{DeviceClass: npuDeviceClass})
 			if !slices.Equal(got, tc.want) {
 				t.Fatalf("resolveNPUDeviceClasses() = %v, want %v", got, tc.want)
 			}
@@ -214,7 +217,7 @@ func TestClaimRequestsDeviceClass(t *testing.T) {
 
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
-			if got := claimRequestsDeviceClass(&tc.claim, []string{npuDeviceClass}); got != tc.want {
+			if got := claimRequestsDeviceClass(&tc.claim, []string{npuDeviceClass}, npuusage.Filter{}); got != tc.want {
 				t.Fatalf("claimRequestsDeviceClass() = %v, want %v", got, tc.want)
 			}
 		})
@@ -258,7 +261,7 @@ func TestNPUClaimMatcher(t *testing.T) {
 		},
 	}
 
-	matcher := newNPUClaimMatcher(clientset, []string{npuDeviceClass})
+	matcher := newNPUClaimMatcher(clientset, []string{npuDeviceClass}, npuusage.Filter{})
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
 			if got := matcher.holdsNPUClaim(context.Background(), tc.pod); got != tc.want {
@@ -283,7 +286,7 @@ func TestNPUClaimMatcherSkipsLookupWithoutDeviceClasses(t *testing.T) {
 			return true, nil, errors.New("unexpected call")
 		})
 
-	matcher := newNPUClaimMatcher(clientset, nil)
+	matcher := newNPUClaimMatcher(clientset, nil, npuusage.Filter{})
 	if matcher.holdsNPUClaim(context.Background(), claimingPod("ns", "vllm", "npu-claim")) {
 		t.Fatal("holdsNPUClaim() = true, want false without device classes")
 	}
@@ -300,7 +303,7 @@ func TestNPUClaimMatcherBlocksOnUnreadableClaim(t *testing.T) {
 				errors.New("no permission"))
 		})
 
-	matcher := newNPUClaimMatcher(clientset, []string{npuDeviceClass})
+	matcher := newNPUClaimMatcher(clientset, []string{npuDeviceClass}, npuusage.Filter{})
 	if matcher.holdsNPUClaim(context.Background(), claimingPod("ns", "vllm", "npu-claim")) {
 		t.Fatal("holdsNPUClaim() = true, want false for a claim that cannot be read")
 	}
@@ -317,7 +320,7 @@ func TestNPUClaimMatcherDetectsAllocatedSchedulerClaims(t *testing.T) {
 			pod := claimingPod("ns", "workload", "scheduled")
 			pod.Spec.ResourceClaims = nil
 			pod.Status.ExtendedResourceClaimStatus = &corev1.PodExtendedResourceClaimStatus{ResourceClaimName: "scheduled"}
-			matcher := newNPUClaimMatcher(k8sfake.NewClientset(claim), []string{npuDeviceClass})
+			matcher := newNPUClaimMatcher(k8sfake.NewClientset(claim), []string{npuDeviceClass}, npuusage.Filter{})
 			if !matcher.holdsNPUClaim(context.Background(), pod) {
 				t.Fatalf("allocated %s scheduler claim must be evicted", class)
 			}
@@ -362,7 +365,7 @@ func TestNPUClaimMatcherReferenceErrors(t *testing.T) {
 			pod.Spec.ResourceClaims = tc.refs
 			pod.Status.ResourceClaimStatuses = tc.statuses
 			pod.Status.ExtendedResourceClaimStatus = tc.extended
-			matcher := newNPUClaimMatcher(k8sfake.NewClientset(claimForClass("ns", "known", "other.example.com")), operatorDeviceClasses)
+			matcher := newNPUClaimMatcher(k8sfake.NewClientset(claimForClass("ns", "known", "other.example.com")), operatorDeviceClasses, npuusage.Filter{})
 			if matcher.holdsNPUClaim(context.Background(), pod) {
 				t.Fatal("foreign claim must not be evicted")
 			}
@@ -381,6 +384,8 @@ func TestClaimEligibilityUsesAllocatedAlternative(t *testing.T) {
 	}{
 		{name: "pending NPU alternative", want: true},
 		{name: "selected GPU ignores NPU alternative", allocated: true, request: "device/gpu", driver: "gpu.example.com"},
+		{name: "allocated alias uses root driver", allocated: true, request: "device/alias", driver: "rebellions.ai", want: true},
+		{name: "allocated alias uses subdomain driver", allocated: true, request: "device/alias", driver: "accelerator.rebellions.ai", want: true},
 		{name: "allocated alias uses configured driver", allocated: true, request: "device/alias", driver: npuDeviceClass, want: true},
 		{name: "empty allocation has no device", allocated: true},
 	} {
@@ -400,7 +405,7 @@ func TestClaimEligibilityUsesAllocatedAlternative(t *testing.T) {
 					claim.Status.Allocation.Devices.Results = []resourcev1.DeviceRequestAllocationResult{{Request: tc.request, Driver: tc.driver}}
 				}
 			}
-			if got := claimRequestsDeviceClass(claim, operatorDeviceClasses); got != tc.want {
+			if got := claimRequestsDeviceClass(claim, operatorDeviceClasses, npuusage.Filter{}); got != tc.want {
 				t.Fatalf("eligible=%v, want %v", got, tc.want)
 			}
 		})
@@ -408,10 +413,10 @@ func TestClaimEligibilityUsesAllocatedAlternative(t *testing.T) {
 }
 
 func TestPendingPFAndVFClaimsDoNotRequireExtendedResourceBridge(t *testing.T) {
-	classes := resolveNPUDeviceClasses(context.Background(), k8sfake.NewClientset(), npuDeviceClass)
+	classes := resolveNPUDeviceClasses(context.Background(), k8sfake.NewClientset(), EvictionSelection{DeviceClass: npuDeviceClass})
 	for _, class := range operatorDeviceClasses {
 		t.Run(class, func(t *testing.T) {
-			if !claimRequestsDeviceClass(claimForClass("ns", "pending", class), classes) {
+			if !claimRequestsDeviceClass(claimForClass("ns", "pending", class), classes, npuusage.Filter{}) {
 				t.Fatalf("pending operator class %s must be eligible without an allocation or bridge", class)
 			}
 		})

@@ -11,7 +11,6 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
-
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
 	"github.com/RBLN-SW/rbln-npu-operator/internal/consts"
@@ -33,24 +32,24 @@ import (
 // Kubernetes 1.35 — drops Spec.ExtendedResourceName on write. A matcher keyed
 // on the bridge then saw no NPU class at all and let every claim holder ride
 // through the rollout still holding /dev/rbln*. The bridge is kept as a hint
-// only: any other class bridged to a rebellions.ai/* resource is added, so a
+// only: any other class bridged to a matching NPU resource is added, so a
 // hand-made class on a cluster that does persist the field is still honored.
 // Both native and vfio classes are included: driver replacement now releases
 // passthrough devices before restoring their partition layout.
-func npuDeviceClassNames(ctx context.Context, k8sInterface kubernetes.Interface, npuDeviceClass string) ([]string, error) {
+func npuDeviceClassNames(ctx context.Context, k8sInterface kubernetes.Interface, selection EvictionSelection) ([]string, error) {
 	list, err := k8sInterface.ResourceV1().DeviceClasses().List(ctx, metav1.ListOptions{})
 	if err != nil {
 		return nil, fmt.Errorf("list DRA device classes: %w", err)
 	}
 
-	names := draclass.Names(npuDeviceClass)
+	names := draclass.Names(selection.DeviceClass)
 	for i := range list.Items {
 		class := &list.Items[i]
 		if slices.Contains(names, class.Name) {
 			continue
 		}
 		extendedResource := class.Spec.ExtendedResourceName
-		if extendedResource != nil && npuusage.IsResourceName(*extendedResource) {
+		if extendedResource != nil && selection.Filter.IsResourceName(*extendedResource) {
 			names = append(names, class.Name)
 		}
 	}
@@ -64,8 +63,8 @@ func npuDeviceClassNames(ctx context.Context, k8sInterface kubernetes.Interface,
 // or a transient read error would let every claim holder ride through the
 // eviction. A pod the matcher still misses surfaces as a driver pod that
 // cannot unload the module.
-func resolveNPUDeviceClasses(ctx context.Context, k8sInterface kubernetes.Interface, npuDeviceClass string) []string {
-	names, err := npuDeviceClassNames(ctx, k8sInterface, npuDeviceClass)
+func resolveNPUDeviceClasses(ctx context.Context, k8sInterface kubernetes.Interface, selection EvictionSelection) []string {
+	names, err := npuDeviceClassNames(ctx, k8sInterface, selection)
 	switch {
 	case err == nil:
 		return names
@@ -76,8 +75,8 @@ func resolveNPUDeviceClasses(ctx context.Context, k8sInterface kubernetes.Interf
 	default:
 		log.FromContext(ctx).Error(err,
 			"Failed to list DRA device classes; using the configured native and VFIO classes",
-			"deviceClass", npuDeviceClass)
-		return draclass.Names(npuDeviceClass)
+			"deviceClass", selection.DeviceClass)
+		return draclass.Names(selection.DeviceClass)
 	}
 }
 
@@ -98,14 +97,16 @@ func resolveNPUDeviceClasses(ctx context.Context, k8sInterface kubernetes.Interf
 // An unreadable or unresolved claim prevents the caller from advancing to
 // driver replacement. The next eviction pass retries its API observation.
 type npuClaimMatcher struct {
+	filter        npuusage.Filter
 	k8sInterface  kubernetes.Interface
 	deviceClasses []string
 	verdicts      map[string]bool
 	err           error
 }
 
-func newNPUClaimMatcher(k8sInterface kubernetes.Interface, deviceClasses []string) *npuClaimMatcher {
+func newNPUClaimMatcher(k8sInterface kubernetes.Interface, deviceClasses []string, filter npuusage.Filter) *npuClaimMatcher {
 	return &npuClaimMatcher{
+		filter:        filter,
 		k8sInterface:  k8sInterface,
 		deviceClasses: deviceClasses,
 		verdicts:      map[string]bool{},
@@ -128,7 +129,7 @@ func (m *npuClaimMatcher) holdsNPUClaim(ctx context.Context, pod *corev1.Pod) bo
 			if err != nil {
 				m.err = fmt.Errorf("resolve NPU claim %s/%s: %w", pod.Namespace, claimName, err)
 			} else {
-				holdsNPU = claimRequestsDeviceClass(claim, m.deviceClasses)
+				holdsNPU = claimRequestsDeviceClass(claim, m.deviceClasses, m.filter)
 			}
 			m.verdicts[key] = holdsNPU
 		}
@@ -143,8 +144,11 @@ func (m *npuClaimMatcher) holdsNPUClaim(ctx context.Context, pod *corev1.Pod) bo
 // Allocated claims match the configured driver or the selected classes only;
 // pending claims match every candidate, including FirstAvailable alternatives.
 // Native and VFIO consumers must both release devices before driver replacement.
-func claimRequestsDeviceClass(claim *resourcev1.ResourceClaim, deviceClasses []string) bool {
-	usage := npuusage.InspectClaim(claim)
+func claimRequestsDeviceClass(claim *resourcev1.ResourceClaim, deviceClasses []string, filter npuusage.Filter) bool {
+	usage := filter.InspectClaim(claim)
+	if usage.Allocated && usage.Rebellions {
+		return true
+	}
 	for _, driver := range usage.Drivers {
 		for _, class := range deviceClasses {
 			if driver == strings.TrimPrefix(class, "vfio-") {

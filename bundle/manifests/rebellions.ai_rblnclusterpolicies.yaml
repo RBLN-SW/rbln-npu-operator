@@ -5771,6 +5771,23 @@ spec:
                 required:
                 - enabled
                 type: object
+              npuResourceFilter:
+                description: NPUResourceFilter excludes exact names from NPU inventory
+                  and workload detection.
+                properties:
+                  excludedDRADrivers:
+                    description: ExcludedDRADrivers removes allocations and inventory
+                      advertised by these exact DRA drivers.
+                    items:
+                      type: string
+                    type: array
+                  excludedExtendedResources:
+                    description: ExcludedExtendedResources removes exact, case-sensitive
+                      extended resource names.
+                    items:
+                      type: string
+                    type: array
+                type: object
               podDefaults:
                 description: PodDefaults defines common configuration applied to all
                   DaemonSet pods managed by this policy.

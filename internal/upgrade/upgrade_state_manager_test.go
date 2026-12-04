@@ -7,10 +7,12 @@ import (
 	"github.com/go-logr/logr"
 	corev1 "k8s.io/api/core/v1"
 	kfake "k8s.io/client-go/kubernetes/fake"
+
+	"github.com/RBLN-SW/rbln-npu-operator/internal/npuusage"
 )
 
 func TestManagerOptionsConfigureOptionalOperations(t *testing.T) {
-	filter := func(corev1.Pod) bool { return true }
+	filter := func(corev1.Pod, npuusage.Filter) bool { return true }
 	for _, tc := range []struct {
 		name                 string
 		options              ManagerOptions

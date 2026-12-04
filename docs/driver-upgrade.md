@@ -188,9 +188,19 @@ There is no limit on skipped nodes; a rollout that ends with skipped nodes repor
 
 ### Why a node is skipped
 
-Only NPU pods are evicted. A pod counts as an NPU consumer when a regular or init container (including a native sidecar) requests or limits a positive quantity of a `rebellions.ai/*` resource, or when it holds a matching DRA `ResourceClaim`. Only Running and Pending pods are considered. Direct, template-generated and scheduler-generated claim references are supported.
+Only NPU pods are evicted. A pod counts as an NPU consumer when a regular or init container (including a native sidecar) requests or limits a positive quantity of a resource matching `rebellions.ai/npu*` or `rebellions.ai/RBLN-*`, or when it holds a matching DRA `ResourceClaim`. Only Running and Pending pods are considered. Direct, template-generated and scheduler-generated claim references are supported.
 
-Allocated claims match their actual DRA driver or selected DeviceClass; an unselected `FirstAvailable` alternative does not make an allocated claim eligible. Pending claims match their requested classes, including `FirstAvailable` candidates. The fixed container-mode class is `npu.rebellions.ai`, the same value passed to `k8s-driver-manager` as `NPU_POD_EVICTION_DEVICE_CLASS`. Native and VFIO consumers are included because driver replacement releases VFIO bindings too. DeviceClasses bridged to a `rebellions.ai/*` resource are additional hints; the fixed class remains usable when the API server does not persist the extended-resource bridge.
+Allocated claims match drivers named `rebellions.ai` or ending in `.rebellions.ai`, or the configured driver or selected DeviceClass; an unselected `FirstAvailable` alternative does not make an allocated claim eligible. Pending claims match their requested classes, including `FirstAvailable` candidates. The fixed container-mode class is `npu.rebellions.ai`, the same value passed to `k8s-driver-manager` as `NPU_POD_EVICTION_DEVICE_CLASS`. Native and VFIO consumers are included because driver replacement releases VFIO bindings too. DeviceClasses bridged to a resource matching `rebellions.ai/npu*` or `rebellions.ai/RBLN-*` are additional hints; the fixed class remains usable when the API server does not persist the extended-resource bridge.
+
+The Device Config Manager uses the same names for Pod selection, node allocatable resources and DRA ResourceSlices. For example, RDMA and NVMe resources can coexist under the `rebellions.ai/` domain. Custom extended resource names outside the two prefixes, including legacy `rebellions.ai/ATOM_CA25_PT`, fall outside automatic NPU detection.
+
+Use the top-level Helm value below, or set `spec.npuResourceFilter` on the active RBLNClusterPolicy. Both lists default to empty. Entries are exact and case-sensitive. An excluded allocation driver also suppresses its selected class as evidence. Other devices in the same claim still count. Pending claims continue to use the existing class policy until a driver is known.
+
+```yaml
+npuResourceFilter:
+  excludedExtendedResources: []
+  excludedDRADrivers: []
+```
 
 Unresolved claim references or failed reads keep the operation pending instead of allowing driver replacement. Multiple references to the same claim are resolved once. The skip reason names the NPU pods that blocked eviction and how to clear them.
 
