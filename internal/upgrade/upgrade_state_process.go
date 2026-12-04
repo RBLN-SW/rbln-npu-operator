@@ -223,7 +223,7 @@ func (m *ClusterUpgradeStateManagerImpl) ProcessWaitForJobsRequiredNodes(ctx con
 	return m.podManager.ScheduleCheckOnPodCompletion(ctx, &PodManagerConfig{Nodes: nodes, WaitForCompletionSpec: spec})
 }
 
-func (m *ClusterUpgradeStateManagerImpl) ProcessPodDeletionRequiredNodes(ctx context.Context, s *ClusterUpgradeState, spec *v1beta1.PodDeletionSpec, deviceClass string) error {
+func (m *ClusterUpgradeStateManagerImpl) ProcessPodDeletionRequiredNodes(ctx context.Context, s *ClusterUpgradeState, spec *v1beta1.PodDeletionSpec, selection EvictionSelection) error {
 	nodes := nodesForStage(s, UpgradeStatePodDeletionRequired)
 	if len(nodes) == 0 {
 		return nil
@@ -233,7 +233,7 @@ func (m *ClusterUpgradeStateManagerImpl) ProcessPodDeletionRequiredNodes(ctx con
 			return m.nodeUpgradeStateProvider.ChangeNodeUpgradeStateFrom(ctx, n.Node, UpgradeStatePodDeletionRequired, UpgradeStatePodRestartRequired)
 		})
 	}
-	return m.podManager.SchedulePodEviction(ctx, &PodManagerConfig{Nodes: nodes, DeletionSpec: spec, NPUDeviceClass: deviceClass})
+	return m.podManager.SchedulePodEviction(ctx, &PodManagerConfig{Nodes: nodes, DeletionSpec: spec, EvictionSelection: selection})
 }
 
 func driverPodReady(p *corev1.Pod) bool {

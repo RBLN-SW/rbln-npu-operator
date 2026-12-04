@@ -265,12 +265,6 @@ const (
 	DRAVFIODeviceClass = "vfio-" + DRADeviceClass
 )
 
-// RBLNResourceNamePrefix is the domain every NPU resource name carries: the
-// device plugin's advertised names, and the extended resource the DRA
-// DeviceClass bridges to. A pod holding a resource under it is an NPU pod the
-// driver upgrade has to move off the node.
-const RBLNResourceNamePrefix = "rebellions.ai/"
-
 // DriverConfigDigestEnv is stamped by the driver reconciler into the
 // k8s-driver-manager init container of every driver DaemonSet: a hash of the
 // driver container only. k8s-driver-manager compares it with the value it

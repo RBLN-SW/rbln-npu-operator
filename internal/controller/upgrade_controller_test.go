@@ -55,10 +55,10 @@ func (m *mockStateManager) BuildState(ctx context.Context, namespace string, dri
 	return &upgrade.ClusterUpgradeState{}, nil
 }
 
-func (m *mockStateManager) ApplyState(ctx context.Context, currentState *upgrade.ClusterUpgradeState, upgradePolicy *rblnv1beta1.DriverUpgradePolicySpec, npuDeviceClass string, validation upgrade.ValidationOptions) error {
+func (m *mockStateManager) ApplyState(ctx context.Context, currentState *upgrade.ClusterUpgradeState, upgradePolicy *rblnv1beta1.DriverUpgradePolicySpec, selection upgrade.EvictionSelection, validation upgrade.ValidationOptions) error {
 	m.validationOptions = validation
 	if m.applyStateFunc != nil {
-		return m.applyStateFunc(ctx, currentState, upgradePolicy, npuDeviceClass)
+		return m.applyStateFunc(ctx, currentState, upgradePolicy, selection.DeviceClass)
 	}
 	return nil
 }

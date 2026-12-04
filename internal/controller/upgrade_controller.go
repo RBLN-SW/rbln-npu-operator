@@ -28,6 +28,7 @@ import (
 	rblnv1beta1 "github.com/RBLN-SW/rbln-npu-operator/api/v1beta1"
 	"github.com/RBLN-SW/rbln-npu-operator/internal/consts"
 	"github.com/RBLN-SW/rbln-npu-operator/internal/metrics"
+	"github.com/RBLN-SW/rbln-npu-operator/internal/npuusage"
 	"github.com/RBLN-SW/rbln-npu-operator/internal/upgrade"
 )
 
@@ -144,7 +145,7 @@ func (r *UpgradeReconciler) advanceRollout(ctx context.Context, policy *rblnv1be
 
 	var failures []error
 	if err := r.StateManager.ApplyState(ctx, state, policy.Spec.Driver.UpgradePolicy,
-		consts.DRADeviceClass, upgrade.ValidationOptions{
+		upgrade.EvictionSelection{DeviceClass: consts.DRADeviceClass, Filter: npuusage.Filter(policy.Spec.NPUResourceFilter)}, upgrade.ValidationOptions{
 			Namespace: r.Namespace, DefaultWorkload: policy.Spec.WorkloadType,
 			DRAEnabled: policy.Spec.DRAKubeletPlugin.Enabled, SandboxEnabled: policy.Spec.SandboxDevicePlugin.Enabled,
 			DeviceConfigManagerEnabled: policy.Spec.DeviceConfigManager.Enabled,

@@ -18,7 +18,12 @@ func TestNameBoundaries(t *testing.T) {
 	}{
 		{"rebellions.ai/npu", true, false},
 		{"rebellions.ai/RBLN-CA22_PF", true, false},
-		{"rebellions.ai/ATOM_CA25_PT", true, false},
+		{"rebellions.ai/npu-vf4", true, false},
+		{"rebellions.ai/ATOM_CA25_PT", false, false},
+		{"rebellions.ai/RDMA", false, false},
+		{"rebellions.ai/NVME_PF", false, false},
+		{"rebellions.ai/NMVE_PF", false, false},
+		{"rebellions.ai/NPU", false, false},
 		{"rebellions.ai", false, true},
 		{"npu.rebellions.ai", false, true},
 		{"vfio-npu.rebellions.ai", false, true},
@@ -28,7 +33,7 @@ func TestNameBoundaries(t *testing.T) {
 		{"example.com/rebellions.ai/npu", false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if IsResourceName(tc.name) != tc.resource || IsDriverName(tc.name) != tc.driver {
+			if (Filter{}).IsResourceName(tc.name) != tc.resource || (Filter{}).IsDriverName(tc.name) != tc.driver {
 				t.Fatalf("unexpected resource/driver match for %q", tc.name)
 			}
 		})
@@ -36,7 +41,7 @@ func TestNameBoundaries(t *testing.T) {
 }
 
 func TestResourcesIncludeBothModesAndInitContainers(t *testing.T) {
-	for _, name := range []string{"rebellions.ai/npu", "rebellions.ai/RBLN-CA22_PF", "rebellions.ai/ATOM_CA25_PT"} {
+	for _, name := range []string{"rebellions.ai/npu", "rebellions.ai/RBLN-CA22_PF", "rebellions.ai/npu-vf4"} {
 		for _, location := range []string{"container", "init", "sidecar"} {
 			for _, limits := range []bool{false, true} {
 				c := corev1.Container{}
@@ -56,7 +61,7 @@ func TestResourcesIncludeBothModesAndInitContainers(t *testing.T) {
 					}
 					p.Spec.InitContainers = []corev1.Container{c}
 				}
-				if got := ResourceNames(&p); !slices.Equal(got, []string{name}) {
+				if got := (Filter{}).ResourceNames(&p); !slices.Equal(got, []string{name}) {
 					t.Fatalf("%s/%s limits=%v: got %v", name, location, limits, got)
 				}
 			}
@@ -76,7 +81,7 @@ func TestResourcesRequirePositiveQuantityAndDeduplicate(t *testing.T) {
 	}}}, InitContainers: []corev1.Container{{Resources: corev1.ResourceRequirements{
 		Limits: corev1.ResourceList{"rebellions.ai/npu": resource.MustParse("1")},
 	}}}}}
-	if got := ResourceNames(&p); !slices.Equal(got, []string{"rebellions.ai/npu"}) {
+	if got := (Filter{}).ResourceNames(&p); !slices.Equal(got, []string{"rebellions.ai/npu"}) {
 		t.Fatalf("resources = %v", got)
 	}
 }
@@ -138,7 +143,7 @@ func TestInspectClaimSeparatesOwnershipFromClassPolicy(t *testing.T) {
 					claim.Status.Allocation.Devices.Results = []resourcev1.DeviceRequestAllocationResult{{Request: tc.request, Driver: tc.driver}}
 				}
 			}
-			got := InspectClaim(&claim)
+			got := (Filter{}).InspectClaim(&claim)
 			if got.Rebellions != tc.wantOwner || got.Allocated != tc.allocated || !slices.Equal(got.Classes, tc.wantClasses) || !slices.Equal(got.RequestedClasses, []string{npuClass, vfioClass}) {
 				t.Fatalf("unexpected usage: %+v", got)
 			}
@@ -151,8 +156,32 @@ func TestAllocatedDriverIdentifiesCustomClass(t *testing.T) {
 		Name: "device", Exactly: &resourcev1.ExactDeviceRequest{DeviceClassName: "custom.example.com"},
 	}}}}}
 	claim.Status.Allocation = &resourcev1.AllocationResult{Devices: resourcev1.DeviceAllocationResult{Results: []resourcev1.DeviceRequestAllocationResult{{Request: "device", Driver: "npu.rebellions.ai"}}}}
-	got := InspectClaim(&claim)
+	got := (Filter{}).InspectClaim(&claim)
 	if !got.Rebellions || !slices.Equal(got.Classes, []string{"custom.example.com"}) {
 		t.Fatalf("unexpected usage: %+v", got)
+	}
+}
+
+func TestExactFilterExclusions(t *testing.T) {
+	f := Filter{ExcludedExtendedResources: []string{"rebellions.ai/npu-vf1"}, ExcludedDRADrivers: []string{"storage.rebellions.ai"}}
+	if f.IsResourceName("rebellions.ai/npu-vf1") || !f.IsResourceName("rebellions.ai/npu-vf10") ||
+		f.IsDriverName("storage.rebellions.ai") || !f.IsDriverName("fast.storage.rebellions.ai") {
+		t.Fatal("exclusions must only remove exact names")
+	}
+	claim := &resourcev1.ResourceClaim{
+		Spec: resourcev1.ResourceClaimSpec{Devices: resourcev1.DeviceClaim{Requests: []resourcev1.DeviceRequest{
+			{Name: "disk", Exactly: &resourcev1.ExactDeviceRequest{DeviceClassName: "npu.rebellions.ai"}},
+		}}},
+		Status: resourcev1.ResourceClaimStatus{Allocation: &resourcev1.AllocationResult{Devices: resourcev1.DeviceAllocationResult{Results: []resourcev1.DeviceRequestAllocationResult{
+			{Request: "disk", Driver: "storage.rebellions.ai"},
+		}}}},
+	}
+	usage := f.InspectClaim(claim)
+	if usage.Rebellions || len(usage.Classes) != 0 || len(usage.Drivers) != 0 {
+		t.Fatalf("excluded allocation matched through its class: %+v", usage)
+	}
+	claim.Status.Allocation.Devices.Results = append(claim.Status.Allocation.Devices.Results, resourcev1.DeviceRequestAllocationResult{Request: "other", Driver: "npu.rebellions.ai"})
+	if !f.InspectClaim(claim).Rebellions {
+		t.Fatal("mixed claim lost its NPU allocation")
 	}
 }

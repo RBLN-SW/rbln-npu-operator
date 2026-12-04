@@ -14,6 +14,7 @@ import (
 
 	rblnv1beta1 "github.com/RBLN-SW/rbln-npu-operator/api/v1beta1"
 	"github.com/RBLN-SW/rbln-npu-operator/internal/consts"
+	"github.com/RBLN-SW/rbln-npu-operator/internal/drivermanager"
 	k8sutil "github.com/RBLN-SW/rbln-npu-operator/internal/utils/k8s"
 )
 
@@ -183,6 +184,7 @@ func (h *deviceConfigManagerPatcher) buildPodSpec(owner *rblnv1beta1.RBLNCluster
 			},
 		},
 		h.desiredSpec.Env,
+		drivermanager.ResourceFilterEnv(owner.Spec.NPUResourceFilter),
 		loggingEnvVars(h.desiredSpec.Logging, deviceConfigManagerLogLevelEnv, deviceConfigManagerLogFormatEnv),
 	)
 

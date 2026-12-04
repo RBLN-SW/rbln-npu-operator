@@ -106,9 +106,9 @@ func registerDriverController(mgr ctrl.Manager, clusterInfo *clusterinfo.Info, r
 
 // npuPodSpecFilter applies the upgrade's phase policy to the shared resource
 // detector. DRA consumers are inspected separately by the upgrade package.
-func npuPodSpecFilter(pod corev1.Pod) bool {
+func npuPodSpecFilter(pod corev1.Pod, filter npuusage.Filter) bool {
 	if pod.Status.Phase != corev1.PodRunning && pod.Status.Phase != corev1.PodPending {
 		return false
 	}
-	return len(npuusage.ResourceNames(&pod)) > 0
+	return len(filter.ResourceNames(&pod)) > 0
 }
