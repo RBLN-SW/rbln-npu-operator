@@ -59,7 +59,7 @@ For the Device Plugin or Sandbox Device Plugin:
 kubectl describe node <npu-node>
 ```
 
-Look for the expected `rebellions.ai/*` resources under Capacity and Allocatable.
+Look for the expected `rebellions.ai/npu*` or `rebellions.ai/RBLN-*` resources under Capacity and Allocatable.
 Allocatable includes devices already requested by Pods; compare it with the
 node's allocated resource requests before concluding that a device is free.
 

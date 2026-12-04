@@ -1,6 +1,7 @@
 package drivermanager
 
 import (
+	"reflect"
 	"testing"
 
 	rblnv1beta1 "github.com/RBLN-SW/rbln-npu-operator/api/v1beta1"
@@ -50,7 +51,7 @@ func TestResolveNPUPodEvictionPolicy(t *testing.T) {
 
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
-			if got := ResolveNPUPodEvictionPolicy(tc.spec); got != tc.want {
+			if got := ResolveNPUPodEvictionPolicy(tc.spec); !reflect.DeepEqual(got, tc.want) {
 				t.Fatalf("ResolveNPUPodEvictionPolicy() = %+v, want %+v", got, tc.want)
 			}
 		})
@@ -70,6 +71,13 @@ func TestNPUPodEvictionEnv(t *testing.T) {
 				"NPU_POD_EVICTION_FORCE":                "false",
 				"NPU_POD_EVICTION_DELETE_EMPTYDIR_DATA": "false",
 				"NPU_POD_EVICTION_DEVICE_CLASS":         consts.DRADeviceClass,
+			},
+		},
+		"configured filter": {
+			policy: ResolveNPUPodEvictionPolicy(&rblnv1beta1.RBLNClusterPolicySpec{NPUResourceFilter: rblnv1beta1.NPUResourceFilterSpec{ExcludedDRADrivers: []string{"storage.rebellions.ai"}}}),
+			want: map[string]string{
+				"ENABLE_NPU_POD_EVICTION": "true", "NPU_POD_EVICTION_FORCE": "false", "NPU_POD_EVICTION_DELETE_EMPTYDIR_DATA": "false", "NPU_POD_EVICTION_DEVICE_CLASS": consts.DRADeviceClass,
+				"NPU_RESOURCE_FILTER": `{"excludedDRADrivers":["storage.rebellions.ai"]}`,
 			},
 		},
 		"relaxed policy with a custom device class": {

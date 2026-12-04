@@ -606,7 +606,7 @@ func TestProcessPodDeletionRequiredNodes(t *testing.T) {
 			})
 			spec := &v1beta1.PodDeletionSpec{Force: true, TimeoutSeconds: 42}
 
-			err := mgr.ProcessPodDeletionRequiredNodes(context.Background(), state, spec, "npu.example.com")
+			err := mgr.ProcessPodDeletionRequiredNodes(context.Background(), state, spec, EvictionSelection{DeviceClass: "npu.example.com"})
 			if tc.wantErr {
 				if err == nil {
 					t.Fatal("expected error, got nil")
@@ -643,8 +643,8 @@ func TestProcessPodDeletionRequiredNodes(t *testing.T) {
 			}
 			// The class name is how a claim holder is recognized as an NPU
 			// pod; dropping it here would silently leave every DRA pod behind.
-			if config.NPUDeviceClass != "npu.example.com" {
-				t.Fatalf("eviction config NPU device class = %q, want npu.example.com", config.NPUDeviceClass)
+			if config.DeviceClass != "npu.example.com" {
+				t.Fatalf("eviction config NPU device class = %q, want npu.example.com", config.DeviceClass)
 			}
 		})
 	}

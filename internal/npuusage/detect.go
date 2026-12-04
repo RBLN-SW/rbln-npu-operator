@@ -19,24 +19,36 @@ import (
 
 const domain = "rebellions.ai"
 
-func IsResourceName(name string) bool {
-	return strings.HasPrefix(name, domain+"/")
+// Filter matches NPU extended resources and DRA allocation drivers. Exclusions
+// are case-sensitive, whole names. The zero value is the default policy.
+type Filter struct {
+	ExcludedExtendedResources []string `json:"excludedExtendedResources,omitempty"`
+	ExcludedDRADrivers        []string `json:"excludedDRADrivers,omitempty"`
 }
 
-func IsDriverName(name string) bool {
+func (f Filter) IsResourceName(name string) bool {
+	return (strings.HasPrefix(name, domain+"/npu") || strings.HasPrefix(name, domain+"/RBLN-")) &&
+		!slices.Contains(f.ExcludedExtendedResources, name)
+}
+
+func (f Filter) IsDriverName(name string) bool {
+	return inDriverDomain(name) && !slices.Contains(f.ExcludedDRADrivers, name)
+}
+
+func inDriverDomain(name string) bool {
 	return name == domain || strings.HasSuffix(name, "."+domain)
 }
 
 // ResourceNames includes container and passthrough names alike. Init containers
 // include native sidecars; an exited init container is still reported because
 // this function describes the pod's resource declarations, not process liveness.
-func ResourceNames(pod *corev1.Pod) []string {
+func (f Filter) ResourceNames(pod *corev1.Pod) []string {
 	var names []string
 	for _, containers := range [][]corev1.Container{pod.Spec.Containers, pod.Spec.InitContainers} {
 		for _, container := range containers {
 			for _, resources := range []corev1.ResourceList{container.Resources.Requests, container.Resources.Limits} {
 				for name, quantity := range resources {
-					if quantity.Sign() > 0 && IsResourceName(string(name)) {
+					if quantity.Sign() > 0 && f.IsResourceName(string(name)) {
 						names = append(names, string(name))
 					}
 				}
@@ -109,16 +121,19 @@ type ClaimUsage struct {
 // VFIO devices. Before allocation, class names in our domain are only evidence
 // of a request; Allocated stays false. An allocated claim never falls back to
 // an unselected class to infer its device owner.
-func InspectClaim(claim *resourcev1.ResourceClaim) ClaimUsage {
+func (f Filter) InspectClaim(claim *resourcev1.ResourceClaim) ClaimUsage {
 	usage := ClaimUsage{Allocated: claim.Status.Allocation != nil}
 	allocatedRequests := map[string]bool{}
 	if usage.Allocated {
 		for _, result := range claim.Status.Allocation.Devices.Results {
+			if slices.Contains(f.ExcludedDRADrivers, result.Driver) {
+				continue // its selected class must not reintroduce an excluded allocation
+			}
 			allocatedRequests[result.Request] = true
 			if !slices.Contains(usage.Drivers, result.Driver) {
 				usage.Drivers = append(usage.Drivers, result.Driver)
 			}
-			usage.Rebellions = usage.Rebellions || IsDriverName(result.Driver)
+			usage.Rebellions = usage.Rebellions || inDriverDomain(result.Driver)
 		}
 	}
 	addClass := func(request, class string) {
@@ -134,7 +149,7 @@ func InspectClaim(claim *resourcev1.ResourceClaim) ClaimUsage {
 			}
 		}
 		if !usage.Allocated {
-			usage.Rebellions = usage.Rebellions || IsDriverName(class)
+			usage.Rebellions = usage.Rebellions || inDriverDomain(class)
 		}
 	}
 	for _, request := range claim.Spec.Devices.Requests {
