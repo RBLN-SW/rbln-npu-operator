@@ -145,7 +145,7 @@ func (h *SmdPatcher) smdLabels() map[string]string {
 // smdNodeSelector pins smd pods to this instance's driver nodes. The owner
 // label alone scopes the instance; npu.deploy.rbln-smd is additionally
 // required because it is the eviction handle k8s-driver-manager flips to
-// paused-for-driver-upgrade on every driver pod start, which (with OnDelete)
+// paused-for-driver-upgrade during node preparation, which (with OnDelete)
 // is what rolls this pod onto the current template in step with the driver.
 // The key name is that binary's hardcoded contract — do not rename it here
 // alone, and note that a driver-manager predating the rename never flips it.
@@ -178,8 +178,7 @@ func (h *SmdPatcher) handleDaemonSet(ctx context.Context, owner *rebellionsaiv1a
 			WithLabelSelectors(labels).
 			WithPodSpec(podSpec).
 			// OnDelete: a template change never replaces a running smd pod.
-			// Replacement rides the driver lifecycle instead — on every driver
-			// pod start k8s-driver-manager evicts this node's smd pod via the
+			// During node preparation the driver manager evicts the smd Pod via the
 			// deploy-label flip and the recreated pod picks up the current
 			// template, keeping smd and driver versions aligned per node.
 			WithUpdateStrategy(appsv1.DaemonSetUpdateStrategy{

@@ -23,7 +23,7 @@ const (
 	blockedUnknown
 )
 
-// maxNamedPodsPerBlock caps the pods named per clause. markNodeUpgradeSkipped
+// maxNamedPodsPerBlock caps the pods named per clause. markEvictionBlocked
 // truncates the reason at 400 characters, and an uncapped list pushes the
 // remedy, the only actionable part of the message, past that limit.
 const maxNamedPodsPerBlock = 3

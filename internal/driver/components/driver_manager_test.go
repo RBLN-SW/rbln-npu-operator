@@ -4,12 +4,14 @@ import (
 	"context"
 	"fmt"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -1143,4 +1145,111 @@ func TestDriverManagerPatcher_Patch_RefusesCrossInstanceDaemonSetCollision(t *te
 	if got := after.Labels[driverManagerInstanceLabelKey]; got != siblingInstance {
 		t.Fatalf("colliding DaemonSet instance label = %q, want unchanged %q", got, siblingInstance)
 	}
+}
+
+func TestV4DriverReleaseArgumentAndTemplateHash(t *testing.T) {
+	scheme := newTestScheme(t)
+	node := familyNode("worker", "atom")
+	node.Labels[rdsPresentLabelKey] = "true"
+	owner := newTestOwner()
+	owner.Spec.Version = "4.0.1"
+	owner.Spec.Env = []corev1.EnvVar{
+		{Name: "USER_OPTION", Value: "on"},
+		{Name: driverConfigDigestEnv, Value: "stale"},
+		{Name: rdsBindingEnvName, Value: "enabled"},
+		{Name: "KMD_VERSION", Value: "override"},
+	}
+	c := newFakeClient(t, scheme, node)
+	checker := &fakeChecker{}
+	patcher, err := NewDriverManagerPatcher(c, c, logf.Log, testNamespace, owner, scheme, checker, "", []corev1.Node{*node}, drivermanager.NPUPodEvictionPolicy{}, true, nil, SystemProbeImage{Reference: testSystemProbeImage})
+	if err != nil {
+		t.Fatal(err)
+	}
+	render := func() appsv1.DaemonSet {
+		t.Helper()
+		if err := patcher.Patch(t.Context(), owner); err != nil {
+			t.Fatal(err)
+		}
+		var list appsv1.DaemonSetList
+		if err := c.List(t.Context(), &list); err != nil {
+			t.Fatal(err)
+		}
+		if len(list.Items) != 1 {
+			t.Fatalf("driver pool count = %d", len(list.Items))
+		}
+		return list.Items[0]
+	}
+	first := render()
+	template := first.Spec.Template
+	manager, driver := template.Spec.InitContainers[0], template.Spec.Containers[0]
+	if want := []string{driverManagerSyncDriverLabel, "--driver-version=4.0.1"}; !slices.Equal(manager.Args, want) {
+		t.Fatalf("manager args = %v, want %v", manager.Args, want)
+	}
+	image, err := owner.Spec.GetPrecompiledImagePath("ubuntu22.04", "5.15.0-100-generic", "atom")
+	if err != nil || driver.Image != image || !slices.Equal(checker.calls, []string{image}) {
+		t.Fatalf("rendered %q, checked %v, want %q: %v", driver.Image, checker.calls, image, err)
+	}
+	if first.Spec.UpdateStrategy.Type != appsv1.OnDeleteDaemonSetStrategyType || template.Spec.Affinity != nil || template.Spec.NodeSelector[rdsPresentLabelKey] != "" {
+		t.Fatal("v4 driver should use a single OnDelete pool independent of RDS")
+	}
+	for _, container := range []corev1.Container{manager, driver} {
+		for _, env := range container.Env {
+			switch env.Name {
+			case driverConfigDigestEnv, rdsBindingEnvName, "KMD_VERSION", "RBLN_TARGET_KMD_VERSION":
+				t.Fatalf("unexpected %s in %s", env.Name, container.Name)
+			}
+		}
+	}
+	if containerEnvValue(template.Spec.Containers, driver.Name, "USER_OPTION") != "on" {
+		t.Fatal("lost user environment")
+	}
+	owner.Spec.Resources.Requests = corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("500m")}
+	second := render()
+	if !slices.Equal(manager.Args, second.Spec.Template.Spec.InitContainers[0].Args) ||
+		template.Annotations[driverLastAppliedTemplateHashAnnotation] == second.Spec.Template.Annotations[driverLastAppliedTemplateHashAnnotation] {
+		t.Fatal("resource change must update the pod template while keeping the requested release")
+	}
+	owner.Spec.Version = "v4.0.2"
+	third := render()
+	if !slices.Contains(third.Spec.Template.Spec.InitContainers[0].Args, "--driver-version=v4.0.2") ||
+		third.Spec.Template.Spec.Containers[0].Image == driver.Image {
+		t.Fatal("release change did not update the manager argument and driver image")
+	}
+}
+
+func TestV4WaitsForLegacyRDSPodsBeforeWideningBasePool(t *testing.T) {
+	scheme := newTestScheme(t)
+	node := familyNode("worker", "atom")
+	node.Labels[rdsPresentLabelKey] = "true"
+	pool := familyPoolName("atom")
+	old := newStaleTestDaemonSet(testInstanceName+"-"+pool+rdsPoolNameSuffix, testInstanceName, pool+rdsPoolNameSuffix)
+	old.Finalizers = []string{"test.rebellions.ai/hold"}
+	c := newFakeClient(t, scheme, node, old)
+	owner := newTestOwner()
+	owner.Spec.Version = "4.0.2"
+	h, err := NewDriverManagerPatcher(c, c, logf.Log, testNamespace, owner, scheme, &fakeChecker{}, "", []corev1.Node{*node}, drivermanager.NPUPodEvictionPolicy{}, true, nil, SystemProbeImage{Reference: testSystemProbeImage})
+	if err != nil {
+		t.Fatal(err)
+	}
+	baseKey := client.ObjectKey{Name: testInstanceName + "-" + pool, Namespace: testNamespace}
+	for range 2 {
+		if err := h.Patch(t.Context(), owner); err != nil {
+			t.Fatal(err)
+		}
+		assertObjectNotExists(t, c, baseKey, &appsv1.DaemonSet{})
+	}
+	if err := c.Get(t.Context(), client.ObjectKeyFromObject(old), old); err != nil {
+		t.Fatal(err)
+	}
+	if old.DeletionTimestamp == nil {
+		t.Fatal("legacy pool did not start retiring")
+	}
+	old.Finalizers = nil
+	if err := c.Update(t.Context(), old); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.Patch(t.Context(), owner); err != nil {
+		t.Fatal(err)
+	}
+	assertObjectExists(t, c, baseKey, &appsv1.DaemonSet{})
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"sort"
+	"strings"
 
 	"github.com/go-logr/logr"
 	appsv1 "k8s.io/api/apps/v1"
@@ -89,6 +90,16 @@ func NewDriverManagerPatcher(
 	}, nil
 }
 
+// v4DriverVersion is the release selected by RBLNDriver.spec.version and used
+// in the image tag. Earlier and opaque tags use the legacy digest contract.
+func (h *driverManagerPatcher) v4DriverVersion() string {
+	version := strings.TrimSpace(h.desiredSpec.Version)
+	if strings.HasPrefix(strings.TrimPrefix(version, "v"), "4.") {
+		return version
+	}
+	return ""
+}
+
 // ─── Interface methods ───────────────────────────────────────────────────────
 
 func (h *driverManagerPatcher) Patch(ctx context.Context, owner *rebellionsaiv1alpha1.RBLNDriver) error {
@@ -114,8 +125,12 @@ func (h *driverManagerPatcher) Patch(ctx context.Context, owner *rebellionsaiv1a
 	if err := h.handleConfigMap(ctx, owner); err != nil {
 		return err
 	}
-	if err := h.handleRDSBindConfigMap(ctx, owner); err != nil {
-		return err
+	legacy := h.v4DriverVersion() == ""
+	if legacy {
+		// A v4 instance must not remove the shared ConfigMap of a 3.x pool.
+		if err := h.handleRDSBindConfigMap(ctx, owner); err != nil {
+			return err
+		}
 	}
 
 	// Partition pools from the resolver's node snapshot, and select on the
@@ -124,7 +139,7 @@ func (h *driverManagerPatcher) Patch(ctx context.Context, owner *rebellionsaiv1a
 	// a scheduler-level invariant even when selectors of two CRs overlap.
 	nodePools, nodesWithoutFamily := buildNodePools(h.ownedNodes, map[string]string{
 		consts.RBLNDriverOwnerLabelKey: h.instanceName,
-	}, h.rdsBindingEnabled, h.log)
+	}, legacy && h.rdsBindingEnabled, h.log)
 	h.diagnostics.NodesWithoutFamily = nodesWithoutFamily
 	if len(nodePools) == 0 {
 		if len(nodesWithoutFamily) > 0 {
@@ -139,7 +154,7 @@ func (h *driverManagerPatcher) Patch(ctx context.Context, owner *rebellionsaiv1a
 		}
 		h.log.Info("The resolver assigned this driver no nodes; removing its DaemonSets",
 			"driver", h.instanceName, "ownerLabel", consts.RBLNDriverOwnerLabelKey)
-		stale, err := h.findStaleDaemonSets(ctx, nil)
+		stale, err := h.findStaleDaemonSets(ctx, nil, !legacy)
 		if err != nil {
 			return err
 		}
@@ -193,7 +208,7 @@ func (h *driverManagerPatcher) Patch(ctx context.Context, owner *rebellionsaiv1a
 	// DaemonSet runs zero pods) but the kept DaemonSet may still schedule onto a
 	// renderable pool's nodes, so new pool DaemonSets wait too. Both resume on
 	// the pass after the gap heals.
-	stale, err := h.findStaleDaemonSets(ctx, desiredPoolNames)
+	stale, err := h.findStaleDaemonSets(ctx, desiredPoolNames, !legacy)
 	if err != nil {
 		return err
 	}
@@ -205,7 +220,17 @@ func (h *driverManagerPatcher) Patch(ctx context.Context, owner *rebellionsaiv1a
 		}
 	}
 
+	// The v4 base selector also matches the retiring legacy RDS pool's
+	// nodes. Foreground deletion keeps its DaemonSet visible until its Pods
+	// exit. Other pools can continue to reconcile during the handoff.
+	retiringPools := make(map[string]bool, len(stale))
+	for _, ds := range stale {
+		retiringPools[ds.Labels[driverManagerNodePoolLabelKey]] = true
+	}
 	for _, chk := range renderable {
+		if !legacy && retiringPools[chk.pool.name+rdsPoolNameSuffix] {
+			continue
+		}
 		if err := h.handleDaemonSet(ctx, owner, chk.pool, chk.imagePath, keptStaleDaemonSets); err != nil {
 			return err
 		}

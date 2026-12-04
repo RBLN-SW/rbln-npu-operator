@@ -29,15 +29,15 @@ func (m *ClusterUpgradeStateManagerImpl) podInSyncWithDS(_ context.Context, n *N
 	if n.IsOrphanedPod() {
 		return false, true, nil
 	}
-	desired, err := m.podManager.GetDaemonSetDriverConfigDigest(n.DriverDaemonSet)
+	desired, err := m.podManager.GetDaemonSetDriverRevision(n.DriverDaemonSet)
 	if err != nil {
 		return false, false, err
 	}
-	actual := m.podManager.GetPodDriverConfigDigest(n.DriverPod)
+	actual := m.podManager.GetPodDriverRevision(n.DriverPod)
 	return actual == desired, false, nil
 }
 
-// Admission compares the driver configuration digest. Once an attempt has
+// Admission compares the requested driver release or legacy digest. Once an attempt has
 // started, a changed pod template also requires replacement so a retry can
 // pick up fixes to init containers, volumes and scheduling configuration.
 func driverPodTemplateOutdated(n *NodeUpgradeState) bool {
@@ -257,6 +257,9 @@ func (m *ClusterUpgradeStateManagerImpl) isDriverPodInSync(ctx context.Context, 
 }
 
 func (m *ClusterUpgradeStateManagerImpl) updateNodeToUncordonOrDoneState(ctx context.Context, n *NodeUpgradeState) error {
+	if n.Node.Labels[UpgradeStateLabelKey] == UpgradeStatePodRestartRequired && usesReleasePreparation(n) {
+		return m.finishReleasePhase(ctx, n, UpgradeStatePodRestartRequired, true)
+	}
 	return m.executeNodePlan(ctx, n, completionPlan(schedulingObservation(n.Node)), nil)
 }
 
@@ -354,20 +357,25 @@ func (m *ClusterUpgradeStateManagerImpl) processPodRestartNode(ctx context.Conte
 		return err
 	}
 	observed := m.observeDriver(n, same, orphan)
+	if managerWaitingForLoad(n.Node) && same && !orphan && observed.driver.templateMatches && !observed.driver.terminating {
+		// A Ready observation taken before the manager's grant cannot complete
+		// this replacement. Observe the driver's status again on the next pass.
+		return m.unblockDriverLoad(ctx, n.Node)
+	}
 	return m.executeNodePlan(ctx, n, decideNode(UpgradeStatePodRestartRequired, observed), restart)
 }
 
-func (m *ClusterUpgradeStateManagerImpl) currentDriverConfigDigest(n *NodeUpgradeState) (string, error) {
+func (m *ClusterUpgradeStateManagerImpl) currentDriverRevision(n *NodeUpgradeState) (string, error) {
 	if n.DriverDaemonSet == nil {
 		return "", nil
 	}
-	return m.podManager.GetDaemonSetDriverConfigDigest(n.DriverDaemonSet)
+	return m.podManager.GetDaemonSetDriverRevision(n.DriverDaemonSet)
 }
 
 // The first observation records the attempted revision without waking the
 // node. Only a later revision change or an explicit request retries it.
 func (m *ClusterUpgradeStateManagerImpl) newRevisionPushed(ctx context.Context, n *NodeUpgradeState) (bool, error) {
-	desired, err := m.currentDriverConfigDigest(n)
+	desired, err := m.currentDriverRevision(n)
 	if err != nil || desired == "" {
 		return false, err
 	}
@@ -456,6 +464,9 @@ func (m *ClusterUpgradeStateManagerImpl) ProcessValidationRequiredNodes(ctx cont
 		if err := m.unblockDriverLoad(ctx, n.Node); err != nil {
 			return err
 		}
+		if usesReleasePreparation(n) {
+			return m.validateDriverRelease(ctx, n, validation)
+		}
 		done, err := m.validationManager.Validate(ctx, n.Node, validation)
 		if err != nil || !done {
 			return err
@@ -466,6 +477,9 @@ func (m *ClusterUpgradeStateManagerImpl) ProcessValidationRequiredNodes(ctx cont
 
 func (m *ClusterUpgradeStateManagerImpl) ProcessUncordonRequiredNodes(ctx context.Context, s *ClusterUpgradeState) error {
 	return visitNodes(ctx, s, UpgradeStateUncordonRequired, func(ctx context.Context, n *NodeUpgradeState) error {
+		if usesReleasePreparation(n) {
+			return m.finishReleasePhase(ctx, n, UpgradeStateUncordonRequired, true)
+		}
 		return m.executeNodePlan(ctx, n, decideNode(UpgradeStateUncordonRequired, schedulingObservation(n.Node)), nil)
 	})
 }

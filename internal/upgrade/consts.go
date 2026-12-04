@@ -10,6 +10,7 @@ const (
 	UpgradeRequestedAnnotationKey = "rebellions.ai/npu-driver-upgrade-requested"
 	// Any nonempty value asks the rollout to release the safe-load gate.
 	UpgradeWaitForSafeDriverLoadAnnotationKey = "rebellions.ai/npu-driver-upgrade.driver-wait-for-safe-load"
+	managerSafeLoadRequest                    = "driver-manager"
 	// Records a foreign cordon observed at the cordon step. Its presence also
 	// prevents a claim-less legacy cordon from being treated as operator-owned.
 	UpgradeInitialStateAnnotationKey = "rebellions.ai/npu-driver-upgrade.node-initial-state.unschedulable"
@@ -23,8 +24,8 @@ const (
 	UpgradeFailureReasonAnnotationKey = "rebellions.ai/npu-driver-upgrade-failure-reason"
 	UpgradeFailureStepAnnotationKey   = "rebellions.ai/npu-driver-upgrade-failure-step"
 	UpgradeSkipReasonAnnotationKey    = "rebellions.ai/npu-driver-upgrade-skip-reason"
-	// Stores DRIVER_CONFIG_DIGEST when a parked node is first observed. A
-	// changed digest can then wake it without retrying the failed revision.
+	// Records the driver release or legacy digest when a parked node is first
+	// observed. A new revision can then wake it.
 	UpgradeAttemptedRevisionAnnotationKey = "rebellions.ai/npu-driver-upgrade-attempted-revision"
 )
 

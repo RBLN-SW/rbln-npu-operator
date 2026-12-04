@@ -325,7 +325,7 @@ func TestCleanUpStaleDaemonSets(t *testing.T) {
 			}
 
 			ctx := context.Background()
-			stale, err := h.findStaleDaemonSets(ctx, desiredPoolNames)
+			stale, err := h.findStaleDaemonSets(ctx, desiredPoolNames, false)
 			if err != nil {
 				t.Fatalf("findStaleDaemonSets() error: %v", err)
 			}

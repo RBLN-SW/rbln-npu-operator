@@ -35,8 +35,8 @@ const (
 	RBLNDeployDriverLabelKey = "rebellions.ai/npu.deploy.driver"
 
 	// RBLNDeploySmdLabelKey gates rbln-smd pods, and is the eviction handle
-	// k8s-driver-manager flips to paused-for-driver-upgrade on every driver pod
-	// start to bounce that node's smd pod. The key is hardcoded in that binary,
+	// k8s-driver-manager flips to paused-for-driver-upgrade during node
+	// preparation to restart that node's smd pod. The key is hardcoded in that binary,
 	// so a driver-manager older than the release that introduced it never flips
 	// this label and leaves the node's smd pod stranded on a stale image. That
 	// is why the two ship as a version pair — see the chart's
@@ -266,7 +266,7 @@ const (
 )
 
 // DriverConfigDigestEnv is stamped by the driver reconciler into the
-// k8s-driver-manager init container of every driver DaemonSet: a hash of the
+// k8s-driver-manager init container of legacy driver DaemonSets: a hash of the
 // driver container only. k8s-driver-manager compares it with the value it
 // stored on the node to decide whether the loaded driver must be replaced, and
 // the upgrade controller compares pod and DaemonSet values to decide whether a
@@ -274,11 +274,15 @@ const (
 // unchanged on purpose, so they update the DaemonSet without rolling the fleet.
 const DriverConfigDigestEnv = "DRIVER_CONFIG_DIGEST"
 
+// DriverVersionArgPrefix introduces the v4 driver-manager argument that
+// records the requested release in the immutable driver Pod spec.
+const DriverVersionArgPrefix = "--driver-version="
+
 // DriverTemplateHashAnnotation carries the hash of a driver DaemonSet's whole
 // desired pod template. The driver reconciler stamps it on the DaemonSet and
 // on its pod template, so every driver pod records the template it was
 // rendered from. It gates DaemonSet updates, and once a node is in a rollout
-// it decides whether the pod must be recreated: DRIVER_CONFIG_DIGEST alone
+// it decides whether the pod must be recreated: a changed driver revision
 // starts a rollout, but an admitted node's pod is replaced whenever any part
 // of the template changed, so an operator-requested attempt also lands
 // init-container, volume and scheduling changes.

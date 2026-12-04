@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strings"
 	"sync"
 	"time"
 
@@ -22,8 +23,8 @@ import (
 )
 
 type PodManagerInterface interface {
-	GetPodDriverConfigDigest(*corev1.Pod) string
-	GetDaemonSetDriverConfigDigest(*appsv1.DaemonSet) (string, error)
+	GetPodDriverRevision(*corev1.Pod) string
+	GetDaemonSetDriverRevision(*appsv1.DaemonSet) (string, error)
 	ScheduleCheckOnPodCompletion(context.Context, *PodManagerConfig) error
 	SchedulePodEviction(context.Context, *PodManagerConfig) error
 	SchedulePodsRestart(context.Context, []*corev1.Pod) error
@@ -51,7 +52,22 @@ func NewPodManager(k kubernetes.Interface, p *NodeUpgradeStateProvider, f PodDel
 	return &PodManager{k8sInterface: k, nodeUpgradeStateProvider: p, podDeletionFilter: f}
 }
 
-func driverConfigDigestOf(containers []corev1.Container) string {
+const driverReleaseRevisionPrefix = "release:"
+
+func driverRevision(containers []corev1.Container) string {
+	for _, c := range containers {
+		if c.Name != consts.DriverManagerInitContainerName {
+			continue
+		}
+		for _, arg := range c.Args {
+			if version, found := strings.CutPrefix(arg, consts.DriverVersionArgPrefix); found {
+				if version == "" {
+					return ""
+				}
+				return driverReleaseRevisionPrefix + version
+			}
+		}
+	}
 	for _, c := range containers {
 		for _, e := range c.Env {
 			if e.Name == consts.DriverConfigDigestEnv {
@@ -62,20 +78,20 @@ func driverConfigDigestOf(containers []corev1.Container) string {
 	return ""
 }
 
-func (m *PodManager) GetPodDriverConfigDigest(p *corev1.Pod) string {
+func (m *PodManager) GetPodDriverRevision(p *corev1.Pod) string {
 	if p == nil {
 		return ""
 	}
-	return driverConfigDigestOf(p.Spec.InitContainers)
+	return driverRevision(p.Spec.InitContainers)
 }
 
-func (m *PodManager) GetDaemonSetDriverConfigDigest(ds *appsv1.DaemonSet) (string, error) {
+func (m *PodManager) GetDaemonSetDriverRevision(ds *appsv1.DaemonSet) (string, error) {
 	if ds == nil {
 		return "", errors.New("driver DaemonSet is missing")
 	}
-	value := driverConfigDigestOf(ds.Spec.Template.Spec.InitContainers)
+	value := driverRevision(ds.Spec.Template.Spec.InitContainers)
 	if value == "" {
-		return "", fmt.Errorf("DaemonSet %s/%s has no %s", ds.Namespace, ds.Name, consts.DriverConfigDigestEnv)
+		return "", fmt.Errorf("DaemonSet %s/%s has no driver release or %s", ds.Namespace, ds.Name, consts.DriverConfigDigestEnv)
 	}
 	return value, nil
 }
@@ -96,11 +112,11 @@ func (m *PodManager) changeNodeUpgradeStateAsync(ctx context.Context, n *corev1.
 	}
 }
 
-func (m *PodManager) markNodeUpgradeSkippedAsync(ctx context.Context, n corev1.Node, reason string) {
+func (m *PodManager) markEvictionBlockedAsync(ctx context.Context, n corev1.Node, reason string) {
 	stateCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	if err := markNodeUpgradeSkipped(stateCtx, m.nodeUpgradeStateProvider, &n, UpgradeStatePodDeletionRequired, reason); err != nil {
-		log.FromContext(ctx).Error(err, "Cannot publish skipped node", "node", n.Name)
+	if err := markEvictionBlocked(stateCtx, m.nodeUpgradeStateProvider, &n, UpgradeStatePodDeletionRequired, reason); err != nil {
+		log.FromContext(ctx).Error(err, "Cannot record blocked workload eviction", "node", n.Name)
 	}
 }
 
@@ -200,7 +216,7 @@ func (m *PodManager) SchedulePodEviction(ctx context.Context, cfg *PodManagerCon
 			if !errors.As(err, &verdict) {
 				return err
 			}
-			m.markNodeUpgradeSkippedAsync(ctx, *n, verdict.Error())
+			m.markEvictionBlockedAsync(ctx, *n, verdict.Error())
 			return nil
 		}
 		m.changeNodeUpgradeStateAsync(ctx, n, UpgradeStatePodDeletionRequired, UpgradeStatePodRestartRequired)
