@@ -111,7 +111,7 @@ func TestEvictionBlockReason(t *testing.T) {
 	}
 }
 
-// markNodeUpgradeSkipped stamps the reason into a node annotation after
+// markEvictionBlocked stamps the reason into a node annotation after
 // truncating it at 400 characters. The pod list is the only unbounded part of
 // the message and sits ahead of the remedy, so without a cap a busy node
 // produces a skip reason that names no fix.

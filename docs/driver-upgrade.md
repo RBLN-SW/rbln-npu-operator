@@ -126,6 +126,12 @@ work while a device is in use. RDS binding and firmware maintenance belong
 to their respective owners. A different release can trigger workload eviction
 even when its base kernel module is identical.
 
+If a 4.x manager requests preparation again during validation or uncordon, the
+operator keeps the rollout slot and repeats the cordon, job wait and NPU Pod
+eviction. A blocked eviction while the manager is waiting parks the node in
+`upgrade-failed` and keeps it cordoned. Remove the blocker and request a retry.
+Scheduling reopens after the current driver Pod is Ready and validation succeeds.
+
 Deploy a manager supporting `--driver-version` before switching a pool to
 4.x, and keep that manager during a rollback to 3.x so it invalidates
 preparation records across protocol changes. Check that the selected driver
@@ -200,7 +206,7 @@ Each node advances through the states below one step at a time. The current stat
 | `upgrade-required` | Waits for a parallelism slot | N/A |
 | `cordon-required` | Cordons the node | retried |
 | `wait-for-jobs-required` | Waits until no pod matching `waitForCompletion.podSelector` is Running or Pending. Skipped when the selector is empty | proceeds on timeout |
-| `pod-deletion-required` | Evicts the node's NPU pods, then moves to `pod-restart-required`. A pod the eviction cannot remove parks the node; see [Why a node is skipped](#why-a-node-is-skipped) | `upgrade-skipped` |
+| `pod-deletion-required` | Evicts the node's NPU pods, then moves to `pod-restart-required`. A pod the eviction cannot remove parks the node; see [Why a node is skipped](#why-a-node-is-skipped) | `upgrade-skipped` before replacement, or `upgrade-failed` while the 4.x manager waits for preparation |
 | `pod-restart-required` | Deletes the driver pod and waits for the replacement to become Ready | `upgrade-failed` |
 | `validation-required` | Waits up to 600 seconds for the DCM transition to complete (when enabled) and the workload's validator/consumer on the node: `operator-validator` for containers, the enabled DRA or sandbox device plugin for VMs | `upgrade-failed` |
 | `uncordon-required` | Uncordons the node. A node that was already cordoned before the upgrade stays cordoned, unless that cordon was `k8s-driver-manager`'s own (see below) | retried |

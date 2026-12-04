@@ -41,7 +41,7 @@ func (m *ValidationManager) isPodReady(_ context.Context, p corev1.Pod) bool {
 
 func (m *ValidationManager) Validate(ctx context.Context, n *corev1.Node, options ValidationOptions) (bool, error) {
 	if options.DeviceConfigManagerEnabled && !partitionTransitionComplete(n) {
-		return false, m.handleTimeout(ctx, n, DefaultValidationTimeoutSeconds)
+		return false, handleValidationTimeout(ctx, m.nodeUpgradeStateProvider, n)
 	}
 	if m.podSelector == "" {
 		return true, nil
@@ -65,7 +65,7 @@ func (m *ValidationManager) Validate(ctx context.Context, n *corev1.Node, option
 	if count > 0 && allReady {
 		return true, m.nodeUpgradeStateProvider.RemoveNodeUpgradeAnnotation(ctx, n, UpgradeValidationStartTimeAnnotationKey)
 	}
-	return false, m.handleTimeout(ctx, n, DefaultValidationTimeoutSeconds)
+	return false, handleValidationTimeout(ctx, m.nodeUpgradeStateProvider, n)
 }
 
 func partitionTransitionComplete(node *corev1.Node) bool {
@@ -101,13 +101,13 @@ func (o ValidationOptions) podSelector(node *corev1.Node, containerSelector stri
 	}).String(), nil
 }
 
-func (m *ValidationManager) handleTimeout(ctx context.Context, n *corev1.Node, seconds int64) error {
-	expired, err := checkAnnotationTimeout(ctx, m.nodeUpgradeStateProvider, n, UpgradeValidationStartTimeAnnotationKey, seconds)
+func handleValidationTimeout(ctx context.Context, provider *NodeUpgradeStateProvider, n *corev1.Node) error {
+	expired, err := checkAnnotationTimeout(ctx, provider, n, UpgradeValidationStartTimeAnnotationKey, DefaultValidationTimeoutSeconds)
 	if err != nil || !expired {
 		return err
 	}
-	if err := markNodeUpgradeFailed(ctx, m.nodeUpgradeStateProvider, n, UpgradeStateValidationRequired, fmt.Sprintf("driver validation timed out after %d seconds", seconds)); err != nil {
+	if err := markNodeUpgradeFailed(ctx, provider, n, UpgradeStateValidationRequired, fmt.Sprintf("driver validation timed out after %d seconds", DefaultValidationTimeoutSeconds)); err != nil {
 		return err
 	}
-	return m.nodeUpgradeStateProvider.RemoveNodeUpgradeAnnotation(ctx, n, UpgradeValidationStartTimeAnnotationKey)
+	return provider.RemoveNodeUpgradeAnnotation(ctx, n, UpgradeValidationStartTimeAnnotationKey)
 }

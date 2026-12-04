@@ -10,6 +10,7 @@ const (
 	UpgradeRequestedAnnotationKey = "rebellions.ai/npu-driver-upgrade-requested"
 	// Any nonempty value asks the rollout to release the safe-load gate.
 	UpgradeWaitForSafeDriverLoadAnnotationKey = "rebellions.ai/npu-driver-upgrade.driver-wait-for-safe-load"
+	managerSafeLoadRequest                    = "driver-manager"
 	// Records a foreign cordon observed at the cordon step. Its presence also
 	// prevents a claim-less legacy cordon from being treated as operator-owned.
 	UpgradeInitialStateAnnotationKey = "rebellions.ai/npu-driver-upgrade.node-initial-state.unschedulable"

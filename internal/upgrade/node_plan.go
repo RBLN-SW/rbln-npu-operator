@@ -101,11 +101,15 @@ func decideReplacement(observed nodeObservation) nodePlan {
 	}
 }
 
-func completionPlan(observed nodeObservation) nodePlan {
-	target := UpgradeStateUncordonRequired
+func completionState(observed nodeObservation) string {
 	if observed.cordoned && !observed.claimed && !observed.requestor {
-		target = UpgradeStateDone
+		return UpgradeStateDone
 	}
+	return UpgradeStateUncordonRequired
+}
+
+func completionPlan(observed nodeObservation) nodePlan {
+	target := completionState(observed)
 	plan := nodePlan{{operation: publishNodeState, state: target}}
 	if target == UpgradeStateDone || observed.requestor {
 		plan = append(plan, nodeIntent{operation: clearInitialCordon})

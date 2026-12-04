@@ -36,6 +36,12 @@ func (p *NodeUpgradeStateProvider) GetNode(ctx context.Context, name string) (*c
 // All state changes use a fresh, versioned observation. In-flight work may
 // finish after teardown, so guarded changes are conditional on the live state.
 func (p *NodeUpgradeStateProvider) mutate(ctx context.Context, node *corev1.Node, expected *string, edit func(*corev1.Node) bool) error {
+	return p.mutateChecked(ctx, node, expected, func(live *corev1.Node) (bool, error) {
+		return edit(live), nil
+	})
+}
+
+func (p *NodeUpgradeStateProvider) mutateChecked(ctx context.Context, node *corev1.Node, expected *string, edit func(*corev1.Node) (bool, error)) error {
 	unlock := p.nodeMutex.Lock(node.Name)
 	defer unlock()
 	return retryNodeConflicts(ctx, func() error {
@@ -50,8 +56,9 @@ func (p *NodeUpgradeStateProvider) mutate(ctx context.Context, node *corev1.Node
 			return nil
 		}
 		before := live.DeepCopy()
-		if !edit(live) {
-			return nil
+		changed, err := edit(live)
+		if err != nil || !changed {
+			return err
 		}
 		if err := p.K8sClient.Patch(ctx, live, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{})); err != nil {
 			return err
@@ -59,6 +66,9 @@ func (p *NodeUpgradeStateProvider) mutate(ctx context.Context, node *corev1.Node
 		node.Labels = live.Labels
 		node.Annotations = live.Annotations
 		node.ResourceVersion = live.ResourceVersion
+		if live.Spec.Unschedulable != before.Spec.Unschedulable {
+			node.Spec.Unschedulable = live.Spec.Unschedulable
+		}
 		if next := live.Labels[UpgradeStateLabelKey]; next != old {
 			log.FromContext(ctx).Info("Node upgrade state committed", "node", node.Name,
 				"previousState", logKeyForNodeState(old), "state", logKeyForNodeState(next))
@@ -189,17 +199,32 @@ func truncateReason(s string) string {
 
 func markNodeUpgradeFailed(ctx context.Context, p *NodeUpgradeStateProvider, n *corev1.Node, step, reason string) error {
 	return p.mutate(ctx, n, &step, func(live *corev1.Node) bool {
-		editAnnotations(live, map[string]any{UpgradeFailureStepAnnotationKey: step, UpgradeFailureReasonAnnotationKey: truncateReason(reason)})
-		if live.Labels == nil {
-			live.Labels = map[string]string{}
+		if step == UpgradeStateValidationRequired && managerWaitingForLoad(live) {
+			startRecoveryDrain(live)
+		} else {
+			setUpgradeFailed(live, step, reason)
 		}
-		live.Labels[UpgradeStateLabelKey] = UpgradeStateFailed
 		return true
 	})
 }
 
-func markNodeUpgradeSkipped(ctx context.Context, p *NodeUpgradeStateProvider, n *corev1.Node, from, reason string) error {
+func setUpgradeFailed(node *corev1.Node, step, reason string) {
+	editAnnotations(node, map[string]any{UpgradeFailureStepAnnotationKey: step, UpgradeFailureReasonAnnotationKey: truncateReason(reason)})
+	if node.Labels == nil {
+		node.Labels = map[string]string{}
+	}
+	node.Labels[UpgradeStateLabelKey] = UpgradeStateFailed
+}
+
+func markEvictionBlocked(ctx context.Context, p *NodeUpgradeStateProvider, n *corev1.Node, from, reason string) error {
 	return p.mutate(ctx, n, &from, func(live *corev1.Node) bool {
+		// A waiting init means the driver Pod has already been replaced. Its
+		// request stays on the Node throughout eviction, including after a
+		// controller restart. Skipping would put an unprepared node in service.
+		if managerWaitingForLoad(live) {
+			setUpgradeFailed(live, from, reason)
+			return true
+		}
 		editAnnotations(live, map[string]any{UpgradeSkipReasonAnnotationKey: truncateReason(strings.TrimSpace(reason))})
 		if live.Labels == nil {
 			live.Labels = map[string]string{}

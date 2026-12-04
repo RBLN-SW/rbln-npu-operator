@@ -46,6 +46,8 @@ func NewPodManager(k kubernetes.Interface, p *NodeUpgradeStateProvider, f PodDel
 	return &PodManager{k8sInterface: k, nodeUpgradeStateProvider: p, podDeletionFilter: f}
 }
 
+const driverReleaseRevisionPrefix = "release:"
+
 func driverRevision(containers []corev1.Container) string {
 	for _, c := range containers {
 		if c.Name != consts.DriverManagerInitContainerName {
@@ -56,7 +58,7 @@ func driverRevision(containers []corev1.Container) string {
 				if version == "" {
 					return ""
 				}
-				return "release:" + version
+				return driverReleaseRevisionPrefix + version
 			}
 		}
 	}
@@ -104,11 +106,11 @@ func (m *PodManager) changeNodeUpgradeStateAsync(ctx context.Context, n *corev1.
 	}
 }
 
-func (m *PodManager) markNodeUpgradeSkippedAsync(ctx context.Context, n corev1.Node, reason string) {
+func (m *PodManager) markEvictionBlockedAsync(ctx context.Context, n corev1.Node, reason string) {
 	stateCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	if err := markNodeUpgradeSkipped(stateCtx, m.nodeUpgradeStateProvider, &n, UpgradeStatePodDeletionRequired, reason); err != nil {
-		log.FromContext(ctx).Error(err, "Cannot publish skipped node", "node", n.Name)
+	if err := markEvictionBlocked(stateCtx, m.nodeUpgradeStateProvider, &n, UpgradeStatePodDeletionRequired, reason); err != nil {
+		log.FromContext(ctx).Error(err, "Cannot record blocked workload eviction", "node", n.Name)
 	}
 }
 
@@ -208,7 +210,7 @@ func (m *PodManager) SchedulePodEviction(ctx context.Context, cfg *PodManagerCon
 			if !errors.As(err, &verdict) {
 				return err
 			}
-			m.markNodeUpgradeSkippedAsync(ctx, *n, verdict.Error())
+			m.markEvictionBlockedAsync(ctx, *n, verdict.Error())
 			return nil
 		}
 		m.changeNodeUpgradeStateAsync(ctx, n, UpgradeStatePodDeletionRequired, UpgradeStatePodRestartRequired)

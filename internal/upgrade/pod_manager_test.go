@@ -132,7 +132,7 @@ func TestMarkNodeUpgradeSkippedAsync(t *testing.T) {
 			// The goroutine holds the node as it was when the eviction started.
 			started := node.DeepCopy()
 			started.Labels = map[string]string{UpgradeStateLabelKey: UpgradeStatePodDeletionRequired}
-			pm.markNodeUpgradeSkippedAsync(context.Background(), *started, "pod eviction failed: PDB webapp-pdb")
+			pm.markEvictionBlockedAsync(context.Background(), *started, "pod eviction failed: PDB webapp-pdb")
 
 			updated := &corev1.Node{}
 			if err := k8sClient.Get(context.Background(), types.NamespacedName{Name: node.Name}, updated); err != nil {
