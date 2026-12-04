@@ -2,7 +2,6 @@ package components
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"sort"
 	"strings"
@@ -91,6 +90,16 @@ func NewDriverManagerPatcher(
 	}, nil
 }
 
+// v4DriverVersion is the release selected by RBLNDriver.spec.version and used
+// in the image tag. Earlier and opaque tags use the legacy digest contract.
+func (h *driverManagerPatcher) v4DriverVersion() string {
+	version := strings.TrimSpace(h.desiredSpec.Version)
+	if strings.HasPrefix(strings.TrimPrefix(version, "v"), "4.") {
+		return version
+	}
+	return ""
+}
+
 // ─── Interface methods ───────────────────────────────────────────────────────
 
 func (h *driverManagerPatcher) Patch(ctx context.Context, owner *rebellionsaiv1alpha1.RBLNDriver) error {
@@ -116,8 +125,9 @@ func (h *driverManagerPatcher) Patch(ctx context.Context, owner *rebellionsaiv1a
 	if err := h.handleConfigMap(ctx, owner); err != nil {
 		return err
 	}
-	kmdLifecycle := strings.HasPrefix(strings.TrimPrefix(strings.TrimSpace(h.desiredSpec.Version), "v"), "4.")
-	if !kmdLifecycle {
+	legacy := h.v4DriverVersion() == ""
+	if legacy {
+		// A v4 instance must not remove the shared ConfigMap of a 3.x pool.
 		if err := h.handleRDSBindConfigMap(ctx, owner); err != nil {
 			return err
 		}
@@ -129,7 +139,7 @@ func (h *driverManagerPatcher) Patch(ctx context.Context, owner *rebellionsaiv1a
 	// a scheduler-level invariant even when selectors of two CRs overlap.
 	nodePools, nodesWithoutFamily := buildNodePools(h.ownedNodes, map[string]string{
 		consts.RBLNDriverOwnerLabelKey: h.instanceName,
-	}, h.rdsBindingEnabled && !kmdLifecycle, h.log)
+	}, legacy && h.rdsBindingEnabled, h.log)
 	h.diagnostics.NodesWithoutFamily = nodesWithoutFamily
 	if len(nodePools) == 0 {
 		if len(nodesWithoutFamily) > 0 {
@@ -144,7 +154,7 @@ func (h *driverManagerPatcher) Patch(ctx context.Context, owner *rebellionsaiv1a
 		}
 		h.log.Info("The resolver assigned this driver no nodes; removing its DaemonSets",
 			"driver", h.instanceName, "ownerLabel", consts.RBLNDriverOwnerLabelKey)
-		stale, err := h.findStaleDaemonSets(ctx, nil)
+		stale, err := h.findStaleDaemonSets(ctx, nil, !legacy)
 		if err != nil {
 			return err
 		}
@@ -158,49 +168,11 @@ func (h *driverManagerPatcher) Patch(ctx context.Context, owner *rebellionsaiv1a
 		desiredPoolNames[pool.name] = struct{}{}
 	}
 
-	renderable, lookupErr := h.resolvePoolImages(ctx, nodePools, pullSecrets, kmdLifecycle)
-
-	// Reap before creating, so a pool rename never leaves an old and a new
-	// DaemonSet targeting the same node in a create-then-clean window: a brief
-	// gap with no driver pod is fine (deleting a pod doesn't unload the kernel
-	// module), two concurrent installers on one host is not.
-	//
-	// Held back while any pool is unrenderable -- a node with no family label,
-	// or a pool whose image is missing. A stale DaemonSet may be the only driver
-	// those nodes have, and reaping it would be teardown with no replacement.
-	// Holding costs nothing (a stale pool has no matching nodes, so its
-	// DaemonSet runs zero pods) but the kept DaemonSet may still schedule onto a
-	// renderable pool's nodes, so new pool DaemonSets wait too. Both resume on
-	// the pass after the gap heals.
-	stale, err := h.findStaleDaemonSets(ctx, desiredPoolNames)
-	if err != nil {
-		return err
-	}
-	unrenderablePools := len(h.diagnostics.MissingImagePools) > 0 || len(nodesWithoutFamily) > 0 || lookupErr != nil
-	keptStaleDaemonSets := len(stale) > 0 && unrenderablePools
-	if !keptStaleDaemonSets {
-		if err := h.reapDaemonSets(ctx, stale); err != nil {
-			return err
-		}
-	}
-
-	for _, chk := range renderable {
-		if err := h.handleDaemonSet(ctx, owner, chk.pool, chk.imagePath, keptStaleDaemonSets); err != nil {
-			return err
-		}
-	}
-
-	return lookupErr
-}
-
-func (h *driverManagerPatcher) resolvePoolImages(ctx context.Context, nodePools []nodePool, pullSecrets []corev1.Secret, kmdLifecycle bool) ([]poolCheck, error) {
 	renderable := make([]poolCheck, 0, len(nodePools))
-	var lookupErr error
 	for _, pool := range nodePools {
 		imagePath, err := h.desiredSpec.GetPrecompiledImagePath(pool.getOS(), pool.kernel, pool.family)
 		if err != nil {
-			lookupErr = errors.Join(lookupErr, err)
-			continue
+			return err
 		}
 		verdict, cause := h.checker.Check(ctx, imagePath, pullSecrets)
 		if verdict == registry.VerdictNotFound {
@@ -221,19 +193,50 @@ func (h *driverManagerPatcher) resolvePoolImages(ctx context.Context, nodePools 
 				"pool", pool.name, "image", imagePath, "error", cause)
 			continue
 		}
-		if kmdLifecycle {
-			image, err := h.checker.ResolveKMD(ctx, imagePath, pullSecrets)
-			if err != nil {
-				lookupErr = errors.Join(lookupErr, fmt.Errorf("resolve KMD_VERSION for node pool %s image %s: %w", pool.name, imagePath, err))
-				continue
-			}
-			pool.kmdVersion = image.Version
-			imagePath = image.Reference
-		}
 		renderable = append(renderable, poolCheck{pool: pool, imagePath: imagePath})
 	}
 
-	return renderable, lookupErr
+	// Reap before creating, so a pool rename never leaves an old and a new
+	// DaemonSet targeting the same node in a create-then-clean window: a brief
+	// gap with no driver pod is fine (deleting a pod doesn't unload the kernel
+	// module), two concurrent installers on one host is not.
+	//
+	// Held back while any pool is unrenderable -- a node with no family label,
+	// or a pool whose image is missing. A stale DaemonSet may be the only driver
+	// those nodes have, and reaping it would be teardown with no replacement.
+	// Holding costs nothing (a stale pool has no matching nodes, so its
+	// DaemonSet runs zero pods) but the kept DaemonSet may still schedule onto a
+	// renderable pool's nodes, so new pool DaemonSets wait too. Both resume on
+	// the pass after the gap heals.
+	stale, err := h.findStaleDaemonSets(ctx, desiredPoolNames, !legacy)
+	if err != nil {
+		return err
+	}
+	unrenderablePools := len(h.diagnostics.MissingImagePools) > 0 || len(nodesWithoutFamily) > 0
+	keptStaleDaemonSets := len(stale) > 0 && unrenderablePools
+	if !keptStaleDaemonSets {
+		if err := h.reapDaemonSets(ctx, stale); err != nil {
+			return err
+		}
+	}
+
+	// The v4 base selector also matches the retiring legacy RDS pool's
+	// nodes. Foreground deletion keeps its DaemonSet visible until its Pods
+	// exit. Other pools can continue to reconcile during the handoff.
+	retiringPools := make(map[string]bool, len(stale))
+	for _, ds := range stale {
+		retiringPools[ds.Labels[driverManagerNodePoolLabelKey]] = true
+	}
+	for _, chk := range renderable {
+		if !legacy && retiringPools[chk.pool.name+rdsPoolNameSuffix] {
+			continue
+		}
+		if err := h.handleDaemonSet(ctx, owner, chk.pool, chk.imagePath, keptStaleDaemonSets); err != nil {
+			return err
+		}
+	}
+
+	return nil
 }
 
 // poolCheck is one node pool that survived the image check, paired with the

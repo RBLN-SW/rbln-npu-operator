@@ -769,10 +769,6 @@ type fakeImageChecker struct {
 
 var _ components.ImageChecker = &fakeImageChecker{}
 
-func (f *fakeImageChecker) ResolveKMD(_ context.Context, ref string, _ []corev1.Secret) (registry.KMDImage, error) {
-	return registry.KMDImage{}, fmt.Errorf("unexpected KMD lookup for %s", ref)
-}
-
 func (f *fakeImageChecker) Check(_ context.Context, imageRef string, _ []corev1.Secret) (registry.Verdict, error) {
 	return f.verdictFor(imageRef), nil
 }

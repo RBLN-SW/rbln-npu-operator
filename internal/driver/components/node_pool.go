@@ -15,7 +15,6 @@ import (
 )
 
 type nodePool struct {
-	kmdVersion   string
 	name         string
 	osRelease    string
 	osVersion    string

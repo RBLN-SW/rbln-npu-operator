@@ -48,7 +48,7 @@ This document covers:
 
 The driver DaemonSet uses the `OnDelete` update strategy, so a new driver image changes nothing on a node until its driver pod is deleted. With `autoUpgrade: true` the operator deletes it: the node is cordoned, NPU workloads are moved off, the driver pod is replaced, validated, and uncordoned. `maxParallelUpgrades` nodes go through this at a time.
 
-A node enters a rollout when its driver Pod and the desired DaemonSet carry different driver revisions (the KMD package version for 4.x, the driver-container configuration digest for 3.x), or when it carries the annotation `rebellions.ai/npu-driver-upgrade-requested=true`. Changes that leave the driver container's spec alone, such as a new `k8s-driver-manager` image, an init container environment variable or a toleration, update the DaemonSet but start no rollout. Each node picks them up the next time its driver pod is recreated: at the next driver rollout, or on request through the annotation above, which recreates the pod whenever any part of its template is out of date.
+A node enters a rollout when its driver Pod and the desired DaemonSet carry different driver revisions (the requested driver release for 4.x, the driver-container configuration digest for 3.x), or when it carries the annotation `rebellions.ai/npu-driver-upgrade-requested=true`. Changes that leave the driver container's spec alone, such as a new `k8s-driver-manager` image, an init container environment variable or a toleration, update the DaemonSet but start no rollout. Each node picks them up the next time its driver pod is recreated: at the next driver rollout, or on request through the annotation above, which recreates the pod whenever any part of its template is out of date.
 
 Setting `autoUpgrade` back to `false` clears `status.driverUpgrade` and its conditions, removes the state label and the rollout's bookkeeping annotations from every node, and returns nodes caught mid-rollout to service by lifting the cordon the rollout took. A cordon that was already on the node before the rollout admitted it is left in place. A node parked in `upgrade-failed` is left alone entirely: it keeps its label, its `npu-driver-upgrade-failure-reason` annotation and its cordon, so that the next rollout retries it as a parked node and knows the cordon is its own to lift. Deleting the last `RBLNClusterPolicy` does the same.
 
@@ -86,7 +86,7 @@ The keys above are chart values. In a `RBLNClusterPolicy` manifest the same bloc
 | `npuPodDeletion.deleteEmptyDirData` | `true` = also evict NPU pods that mount `emptyDir` volumes; their contents are lost. `false` = such a pod parks the node in `upgrade-skipped`, named in the skip reason | `false` |
 
 > [!NOTE]
-> `npuPodDeletion.force` and `npuPodDeletion.deleteEmptyDirData` apply even with `autoUpgrade: false`. With the workflow off, `k8s-driver-manager` empties the node itself whenever a driver pod restarts while the module is still loaded, and it obeys the same two settings. `timeoutSeconds` is the exception: it bounds only the operator's eviction, which has `upgrade-skipped` to fall back to. `k8s-driver-manager` has no such state and waits instead of giving up.
+> `npuPodDeletion.force` and `npuPodDeletion.deleteEmptyDirData` apply even with `autoUpgrade: false`. With the workflow off, `k8s-driver-manager` empties the node itself when a driver Pod restart requires node preparation, and it obeys the same two settings. `timeoutSeconds` is the exception: it bounds only the operator's eviction, which has `upgrade-skipped` to fall back to. `k8s-driver-manager` has no such state and waits instead of giving up.
 >
 > PCI binding and container/VM transitions are managed by device-config-manager.
 > Enable `deviceConfigManager.enabled` for VM nodes. Its reconcile loop handles
@@ -95,30 +95,43 @@ The keys above are chart values. In a `RBLNClusterPolicy` manifest the same bloc
 > Driver installation still requires the chart's `driver.manager.image.tag` pin:
 > versions up to v0.2.2 do not understand `NPU_POD_EVICTION_*` and may drain the whole node.
 
-### Driver 4.x package lifecycle
+### Driver 4.x release preparation
 
-A driver `spec.version` starting with `4.` or `v4.` selects the KMD lifecycle.
-The operator reads `KMD_VERSION` from the image
-configuration using the instance's registry pull secrets. It deploys that
-exact image by OCI digest and records the package version in the Pod template
-annotation `rebellions.ai/driver-kmd-version`. All Linux platforms in an image
-index must agree on the package version. The operator needs access to the
-image configuration even when the optional manifest existence check is disabled.
-If the version cannot be resolved, the affected pool retains its previous template.
+For `RBLNDriver.spec.version` starting with `4.` or `v4.`, the operator renders
+the usual per-family OS/kernel image tag and passes the release directly to
+the manager, for example `reconcile-driver-state --driver-version=4.0.2`.
+Use immutable releases within a node pool. The existing optional registry
+existence check applies. Driver rollout admission compares the manager argument
+in the current Pod with the argument in the desired DaemonSet. The PodSpec
+hash tracks template changes independently, so a CPU request change updates
+the OnDelete template and takes effect on the next Pod recreation. A matching
+release restart leaves SMD running. An SMD-only template update takes effect
+when its own OnDelete Pod is recreated.
 
-Automatic rollout admission compares the KMD annotation on the running Pod and
-on its DaemonSet. A CPU request, manager image or userspace-only change with the
-same KMD updates the OnDelete template for the next Pod recreation. The whole
-Pod template hash still drives replacement during an admitted rollout.
+The manager writes `/run/rbln/prepared-driver-version` on the host as its final
+successful preparation step. A matching file and a live native module allow a
+new driver Pod to proceed without cordon, eviction or changing the module or
+its rootfs. A different release, an absent file, or an absent module enters
+the normal preparation workflow, including the configured eviction policy.
+With automatic upgrades enabled the manager waits for the controller's
+safe-load acknowledgement. A reboot clears the file; recreating the entire
+Pod after a failed install can repeat eviction if the module is still absent.
 
-Use a driver manager supporting `--kmd-version` and a 4.x driver image that
-preserves the module and export on shutdown. The manager receives the version
-through the downward API, compares it with the live sysfs version, and keeps a
-matching KMD and its mount. The driver image owns userspace export validation,
-refresh and the install readiness marker. RDS binding and firmware maintenance
-belong to their respective owners. Release active RDS references before
-replacing the base KMD. Upgrade the manager before switching a pool to 4.x.
-Moving a pool between the 3.x and 4.x protocols is a rollout.
+The file records completed node preparation. The current driver's startup
+probe and validator establish readiness separately. Manual preparation
+restores managed component labels and releases the manager's cordon before
+the main container starts. The v4 driver image must check actual module and
+export state, preserve active users on ordinary restarts, and defer destructive
+work while a device is in use. RDS binding and firmware maintenance belong
+to their respective owners. A different release can trigger workload eviction
+even when its base kernel module is identical.
+
+Deploy a manager supporting `--driver-version` before switching a pool to
+4.x, and keep that manager during a rollback to 3.x so it invalidates
+preparation records across protocol changes. Check that the selected driver
+image implements 4.x startup and shutdown behaviour. An older manager
+rejects the new flag during init. When a v4 base pool absorbs a legacy RDS
+pool, its template waits for that RDS DaemonSet and its Pods to terminate.
 
 ### Legacy driver Pod restarts without a driver change
 

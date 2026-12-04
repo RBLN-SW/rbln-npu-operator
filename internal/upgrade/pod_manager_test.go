@@ -681,27 +681,36 @@ func TestPodCompletionRejectsMissingPolicyBeforeReadingPods(t *testing.T) {
 	}
 }
 
-func TestKMDRevisionAcrossRolloutAndMigration(t *testing.T) {
+func TestDriverReleaseAdmissionIsIndependentOfTemplateHash(t *testing.T) {
 	manager := &ClusterUpgradeStateManagerImpl{podManager: &PodManager{}}
-	template := corev1.PodTemplateSpec{ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{
-		consts.DriverKMDVersionAnnotation: "4.1.0", consts.DriverTemplateHashAnnotation: "new-template",
-	}}}
-	node := &NodeUpgradeState{
-		DriverDaemonSet: &appsv1.DaemonSet{Spec: appsv1.DaemonSetSpec{Template: template}},
-		DriverPod: &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{
-			consts.DriverKMDVersionAnnotation: "4.1.0", consts.DriverTemplateHashAnnotation: "old-template",
-		}}},
+	template := corev1.PodTemplateSpec{
+		ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{consts.DriverTemplateHashAnnotation: "new-template"}},
+		Spec:       corev1.PodSpec{InitContainers: []corev1.Container{{Name: consts.DriverManagerInitContainerName, Args: []string{"reconcile-driver-state", "--driver-version=4.0.2"}}}},
 	}
-	if same, _, err := manager.podInSyncWithDS(t.Context(), node); err != nil || !same || !driverPodTemplateOutdated(node) {
-		t.Fatalf("unchanged KMD should allow a distinct template: same=%t err=%v", same, err)
+	n := &NodeUpgradeState{DriverDaemonSet: &appsv1.DaemonSet{Spec: appsv1.DaemonSetSpec{Template: template}}, DriverPod: &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{consts.DriverTemplateHashAnnotation: "old-template"}},
+		Spec:       *template.Spec.DeepCopy(),
+	}}
+	assertAdmission := func(want bool) {
+		t.Helper()
+		synced, _, err := manager.podInSyncWithDS(t.Context(), n)
+		if err != nil {
+			t.Fatal(err)
+		}
+		plan := decideIdleNode(UpgradeStateDone, nodeObservation{driver: driverObservation{managed: true, configMatches: synced}})
+		queued := len(plan) != 0 && plan[0].operation == enqueueAttempt
+		if queued != want || !driverPodTemplateOutdated(n) {
+			t.Fatalf("queued=%t (want %t), plan=%+v", queued, want, plan)
+		}
 	}
-	node.DriverPod.Annotations[consts.DriverKMDVersionAnnotation] = "4.0.0"
-	if same, _, err := manager.podInSyncWithDS(t.Context(), node); err != nil || same {
-		t.Fatalf("changed KMD: same=%t err=%v", same, err)
+	assertAdmission(false)
+	n.DriverPod.Spec.InitContainers[0].Args = []string{"--driver-version=4.0.1"}
+	assertAdmission(true)
+	n.DriverPod.Spec.InitContainers = []corev1.Container{
+		{Name: "unrelated-init", Args: []string{"--driver-version=4.0.2"}},
+		{Name: consts.DriverManagerInitContainerName, Env: []corev1.EnvVar{{Name: consts.DriverConfigDigestEnv, Value: "legacy"}}},
 	}
-	delete(node.DriverPod.Annotations, consts.DriverKMDVersionAnnotation)
-	node.DriverPod.Spec.InitContainers = []corev1.Container{{Env: []corev1.EnvVar{{Name: consts.DriverConfigDigestEnv, Value: "4.1.0"}}}}
-	if same, _, err := manager.podInSyncWithDS(t.Context(), node); err != nil || same {
-		t.Fatalf("legacy migration: same=%t err=%v", same, err)
-	}
+	assertAdmission(true)
+	n.DriverDaemonSet.Spec.Template.Spec.InitContainers, n.DriverPod.Spec.InitContainers = n.DriverPod.Spec.InitContainers, n.DriverDaemonSet.Spec.Template.Spec.InitContainers
+	assertAdmission(true)
 }

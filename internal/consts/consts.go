@@ -35,8 +35,8 @@ const (
 	RBLNDeployDriverLabelKey = "rebellions.ai/npu.deploy.driver"
 
 	// RBLNDeploySmdLabelKey gates rbln-smd pods, and is the eviction handle
-	// k8s-driver-manager flips to paused-for-driver-upgrade on every driver pod
-	// start to bounce that node's smd pod. The key is hardcoded in that binary,
+	// k8s-driver-manager flips to paused-for-driver-upgrade during node
+	// preparation to restart that node's smd pod. The key is hardcoded in that binary,
 	// so a driver-manager older than the release that introduced it never flips
 	// this label and leaves the node's smd pod stranded on a stale image. That
 	// is why the two ship as a version pair — see the chart's
@@ -280,9 +280,9 @@ const RBLNResourceNamePrefix = "rebellions.ai/"
 // unchanged on purpose, so they update the DaemonSet without rolling the fleet.
 const DriverConfigDigestEnv = "DRIVER_CONFIG_DIGEST"
 
-// DriverKMDVersionAnnotation is the KMD package version read from the v4
-// image. Pods inherit it so admission can compare versions before eviction.
-const DriverKMDVersionAnnotation = "rebellions.ai/driver-kmd-version"
+// DriverVersionArgPrefix introduces the v4 driver-manager argument that
+// records the requested release in the immutable driver Pod spec.
+const DriverVersionArgPrefix = "--driver-version="
 
 // DriverTemplateHashAnnotation carries the hash of a driver DaemonSet's whole
 // desired pod template. The driver reconciler stamps it on the DaemonSet and

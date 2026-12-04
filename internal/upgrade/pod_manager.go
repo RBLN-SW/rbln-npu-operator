@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strings"
 	"sync"
 	"time"
 
@@ -45,9 +46,19 @@ func NewPodManager(k kubernetes.Interface, p *NodeUpgradeStateProvider, f PodDel
 	return &PodManager{k8sInterface: k, nodeUpgradeStateProvider: p, podDeletionFilter: f}
 }
 
-func driverRevision(annotations map[string]string, containers []corev1.Container) string {
-	if version := annotations[consts.DriverKMDVersionAnnotation]; version != "" {
-		return "kmd:" + version
+func driverRevision(containers []corev1.Container) string {
+	for _, c := range containers {
+		if c.Name != consts.DriverManagerInitContainerName {
+			continue
+		}
+		for _, arg := range c.Args {
+			if version, found := strings.CutPrefix(arg, consts.DriverVersionArgPrefix); found {
+				if version == "" {
+					return ""
+				}
+				return "release:" + version
+			}
+		}
 	}
 	for _, c := range containers {
 		for _, e := range c.Env {
@@ -63,16 +74,16 @@ func (m *PodManager) GetPodDriverRevision(p *corev1.Pod) string {
 	if p == nil {
 		return ""
 	}
-	return driverRevision(p.Annotations, p.Spec.InitContainers)
+	return driverRevision(p.Spec.InitContainers)
 }
 
 func (m *PodManager) GetDaemonSetDriverRevision(ds *appsv1.DaemonSet) (string, error) {
 	if ds == nil {
 		return "", errors.New("driver DaemonSet is missing")
 	}
-	value := driverRevision(ds.Spec.Template.Annotations, ds.Spec.Template.Spec.InitContainers)
+	value := driverRevision(ds.Spec.Template.Spec.InitContainers)
 	if value == "" {
-		return "", fmt.Errorf("DaemonSet %s/%s has no %s or %s", ds.Namespace, ds.Name, consts.DriverKMDVersionAnnotation, consts.DriverConfigDigestEnv)
+		return "", fmt.Errorf("DaemonSet %s/%s has no driver release or %s", ds.Namespace, ds.Name, consts.DriverConfigDigestEnv)
 	}
 	return value, nil
 }

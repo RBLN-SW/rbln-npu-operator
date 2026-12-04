@@ -37,7 +37,7 @@ func (m *ClusterUpgradeStateManagerImpl) podInSyncWithDS(_ context.Context, n *N
 	return actual == desired, false, nil
 }
 
-// Admission compares the KMD version or legacy driver digest. Once an attempt has
+// Admission compares the requested driver release or legacy digest. Once an attempt has
 // started, a changed pod template also requires replacement so a retry can
 // pick up fixes to init containers, volumes and scheduling configuration.
 func driverPodTemplateOutdated(n *NodeUpgradeState) bool {

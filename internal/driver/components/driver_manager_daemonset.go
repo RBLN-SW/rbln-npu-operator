@@ -42,8 +42,8 @@ func (h *driverManagerPatcher) handleDaemonSet(
 		return err
 	}
 
-	if pool.kmdVersion != "" {
-		stampKMDVersion(ds, pool.kmdVersion)
+	if version := h.v4DriverVersion(); version != "" {
+		setDriverVersion(&ds.Spec.Template.Spec, version)
 	} else {
 		stampLegacyDriverDigest(ds)
 	}
@@ -90,19 +90,11 @@ func (h *driverManagerPatcher) handleDaemonSet(
 	return nil
 }
 
-func stampKMDVersion(ds *appsv1.DaemonSet, version string) {
-	stamp := map[string]string{consts.DriverKMDVersionAnnotation: version}
-	ds.Annotations = k8sutil.MergeMaps(ds.Annotations, stamp)
-	ds.Spec.Template.Annotations = k8sutil.MergeMaps(ds.Spec.Template.Annotations, stamp)
-	manager := &ds.Spec.Template.Spec.InitContainers[0]
-	// The flag also makes an older manager stop before running its legacy
-	// uninstall logic. An env var alone would be silently ignored.
-	manager.Args = append(manager.Args, "--kmd-version=$(RBLN_TARGET_KMD_VERSION)")
-	manager.Env = append(manager.Env, corev1.EnvVar{Name: "RBLN_TARGET_KMD_VERSION", ValueFrom: &corev1.EnvVarSource{
-		FieldRef: &corev1.ObjectFieldSelector{APIVersion: "v1", FieldPath: "metadata.annotations['" + consts.DriverKMDVersionAnnotation + "']"},
-	}})
-	driver := &ds.Spec.Template.Spec.Containers[0]
-	// These values belong to the image or to the separate RDS container.
+func setDriverVersion(spec *corev1.PodSpec, version string) {
+	manager := &spec.InitContainers[0]
+	// Older managers reject this flag before running legacy uninstall logic.
+	manager.Args = append(manager.Args, consts.DriverVersionArgPrefix+version)
+	driver := &spec.Containers[0]
 	driver.Env = slices.DeleteFunc(driver.Env, func(e corev1.EnvVar) bool {
 		return e.Name == driverConfigDigestEnv || e.Name == "KMD_VERSION" || e.Name == rdsBindingEnvName
 	})
@@ -139,8 +131,8 @@ func (h *driverManagerPatcher) getDaemonSet(ctx context.Context, name string) (*
 // stampTemplateHash records the hash of the desired pod spec on the DaemonSet
 // and on its pod template. It is the update gate: unlike DRIVER_CONFIG_DIGEST,
 // which identifies the legacy install, this hash covers the whole pod spec
-// so that init-container, volume
-// and scheduling changes still reach the DaemonSet. The pod template copy is
+// so init-container, volume and scheduling changes still reach the DaemonSet.
+// The pod template copy is
 // what the upgrade controller reads off a running pod to decide whether an
 // admitted node's pod must be recreated. The stamp lives in template metadata,
 // outside the hashed spec, so stamping does not feed back into the hash.
@@ -162,9 +154,7 @@ func (h *driverManagerPatcher) shouldSkipDaemonSetUpdate(current, desired *appsv
 		return false
 	}
 	desiredHash := desired.Annotations[driverLastAppliedTemplateHashAnnotation]
-	if current.Spec.Template.Annotations[consts.DriverKMDVersionAnnotation] != desired.Spec.Template.Annotations[consts.DriverKMDVersionAnnotation] ||
-		current.Annotations[consts.DriverKMDVersionAnnotation] != desired.Annotations[consts.DriverKMDVersionAnnotation] ||
-		current.Annotations[driverLastAppliedTemplateHashAnnotation] != desiredHash ||
+	if current.Annotations[driverLastAppliedTemplateHashAnnotation] != desiredHash ||
 		current.Spec.Template.Annotations[driverLastAppliedTemplateHashAnnotation] != desiredHash {
 		return false
 	}
@@ -199,6 +189,7 @@ func (h *driverManagerPatcher) driverManagerLabels(pool nodePool) map[string]str
 func (h *driverManagerPatcher) findStaleDaemonSets(
 	ctx context.Context,
 	desiredPoolNames map[string]struct{},
+	includeTerminating bool,
 ) ([]*appsv1.DaemonSet, error) {
 	existingDSList := &appsv1.DaemonSetList{}
 	if err := h.client.List(ctx, existingDSList,
@@ -214,10 +205,7 @@ func (h *driverManagerPatcher) findStaleDaemonSets(
 	stale := make([]*appsv1.DaemonSet, 0, len(existingDSList.Items))
 	for i := range existingDSList.Items {
 		ds := &existingDSList.Items[i]
-		if ds.GetDeletionTimestamp() != nil {
-			// Already being deleted (e.g. stuck Terminating behind a
-			// third-party finalizer) -- re-issuing Delete on it every pass
-			// is a harmless but pointless API call.
+		if ds.GetDeletionTimestamp() != nil && !includeTerminating {
 			continue
 		}
 		if _, desired := desiredPoolNames[ds.Labels[driverManagerNodePoolLabelKey]]; desired {
@@ -230,6 +218,9 @@ func (h *driverManagerPatcher) findStaleDaemonSets(
 
 func (h *driverManagerPatcher) reapDaemonSets(ctx context.Context, stale []*appsv1.DaemonSet) error {
 	for _, ds := range stale {
+		if ds.GetDeletionTimestamp() != nil {
+			continue
+		}
 		h.log.Info("Deleting stale DaemonSet for removed node pool",
 			"namespace", ds.Namespace,
 			"name", ds.Name,

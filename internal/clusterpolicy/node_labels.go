@@ -101,9 +101,8 @@ func deduplicateNodes(nodes []corev1.Node) []corev1.Node {
 // missing or unrecognised. The *PausedNodes lists name each workload's nodes
 // that k8s-driver-manager currently holds paused: their component DaemonSets
 // exclude those nodes, so DaemonSet-level readiness alone reads as ready
-// while the driver is still being installed. driver-manager pauses on every
-// driver pod start, not only on version upgrades, so the policy reports
-// progressing during any driver pod restart.
+// while the driver is still being installed. The policy reports progressing
+// while the manager has paused these components for node preparation.
 type NodeCensus struct {
 	TotalNPU                 int32
 	ContainerNodes           int32
