@@ -2,8 +2,10 @@ package components
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sort"
+	"strings"
 
 	"github.com/go-logr/logr"
 	appsv1 "k8s.io/api/apps/v1"
@@ -114,8 +116,11 @@ func (h *driverManagerPatcher) Patch(ctx context.Context, owner *rebellionsaiv1a
 	if err := h.handleConfigMap(ctx, owner); err != nil {
 		return err
 	}
-	if err := h.handleRDSBindConfigMap(ctx, owner); err != nil {
-		return err
+	kmdLifecycle := strings.HasPrefix(strings.TrimPrefix(strings.TrimSpace(h.desiredSpec.Version), "v"), "4.")
+	if !kmdLifecycle {
+		if err := h.handleRDSBindConfigMap(ctx, owner); err != nil {
+			return err
+		}
 	}
 
 	// Partition pools from the resolver's node snapshot, and select on the
@@ -124,7 +129,7 @@ func (h *driverManagerPatcher) Patch(ctx context.Context, owner *rebellionsaiv1a
 	// a scheduler-level invariant even when selectors of two CRs overlap.
 	nodePools, nodesWithoutFamily := buildNodePools(h.ownedNodes, map[string]string{
 		consts.RBLNDriverOwnerLabelKey: h.instanceName,
-	}, h.rdsBindingEnabled, h.log)
+	}, h.rdsBindingEnabled && !kmdLifecycle, h.log)
 	h.diagnostics.NodesWithoutFamily = nodesWithoutFamily
 	if len(nodePools) == 0 {
 		if len(nodesWithoutFamily) > 0 {
@@ -153,11 +158,49 @@ func (h *driverManagerPatcher) Patch(ctx context.Context, owner *rebellionsaiv1a
 		desiredPoolNames[pool.name] = struct{}{}
 	}
 
+	renderable, lookupErr := h.resolvePoolImages(ctx, nodePools, pullSecrets, kmdLifecycle)
+
+	// Reap before creating, so a pool rename never leaves an old and a new
+	// DaemonSet targeting the same node in a create-then-clean window: a brief
+	// gap with no driver pod is fine (deleting a pod doesn't unload the kernel
+	// module), two concurrent installers on one host is not.
+	//
+	// Held back while any pool is unrenderable -- a node with no family label,
+	// or a pool whose image is missing. A stale DaemonSet may be the only driver
+	// those nodes have, and reaping it would be teardown with no replacement.
+	// Holding costs nothing (a stale pool has no matching nodes, so its
+	// DaemonSet runs zero pods) but the kept DaemonSet may still schedule onto a
+	// renderable pool's nodes, so new pool DaemonSets wait too. Both resume on
+	// the pass after the gap heals.
+	stale, err := h.findStaleDaemonSets(ctx, desiredPoolNames)
+	if err != nil {
+		return err
+	}
+	unrenderablePools := len(h.diagnostics.MissingImagePools) > 0 || len(nodesWithoutFamily) > 0 || lookupErr != nil
+	keptStaleDaemonSets := len(stale) > 0 && unrenderablePools
+	if !keptStaleDaemonSets {
+		if err := h.reapDaemonSets(ctx, stale); err != nil {
+			return err
+		}
+	}
+
+	for _, chk := range renderable {
+		if err := h.handleDaemonSet(ctx, owner, chk.pool, chk.imagePath, keptStaleDaemonSets); err != nil {
+			return err
+		}
+	}
+
+	return lookupErr
+}
+
+func (h *driverManagerPatcher) resolvePoolImages(ctx context.Context, nodePools []nodePool, pullSecrets []corev1.Secret, kmdLifecycle bool) ([]poolCheck, error) {
 	renderable := make([]poolCheck, 0, len(nodePools))
+	var lookupErr error
 	for _, pool := range nodePools {
 		imagePath, err := h.desiredSpec.GetPrecompiledImagePath(pool.getOS(), pool.kernel, pool.family)
 		if err != nil {
-			return err
+			lookupErr = errors.Join(lookupErr, err)
+			continue
 		}
 		verdict, cause := h.checker.Check(ctx, imagePath, pullSecrets)
 		if verdict == registry.VerdictNotFound {
@@ -178,40 +221,19 @@ func (h *driverManagerPatcher) Patch(ctx context.Context, owner *rebellionsaiv1a
 				"pool", pool.name, "image", imagePath, "error", cause)
 			continue
 		}
+		if kmdLifecycle {
+			image, err := h.checker.ResolveKMD(ctx, imagePath, pullSecrets)
+			if err != nil {
+				lookupErr = errors.Join(lookupErr, fmt.Errorf("resolve KMD_VERSION for node pool %s image %s: %w", pool.name, imagePath, err))
+				continue
+			}
+			pool.kmdVersion = image.Version
+			imagePath = image.Reference
+		}
 		renderable = append(renderable, poolCheck{pool: pool, imagePath: imagePath})
 	}
 
-	// Reap before creating, so a pool rename never leaves an old and a new
-	// DaemonSet targeting the same node in a create-then-clean window: a brief
-	// gap with no driver pod is fine (deleting a pod doesn't unload the kernel
-	// module), two concurrent installers on one host is not.
-	//
-	// Held back while any pool is unrenderable -- a node with no family label,
-	// or a pool whose image is missing. A stale DaemonSet may be the only driver
-	// those nodes have, and reaping it would be teardown with no replacement.
-	// Holding costs nothing (a stale pool has no matching nodes, so its
-	// DaemonSet runs zero pods) but the kept DaemonSet may still schedule onto a
-	// renderable pool's nodes, so new pool DaemonSets wait too. Both resume on
-	// the pass after the gap heals.
-	stale, err := h.findStaleDaemonSets(ctx, desiredPoolNames)
-	if err != nil {
-		return err
-	}
-	unrenderablePools := len(h.diagnostics.MissingImagePools) > 0 || len(nodesWithoutFamily) > 0
-	keptStaleDaemonSets := len(stale) > 0 && unrenderablePools
-	if !keptStaleDaemonSets {
-		if err := h.reapDaemonSets(ctx, stale); err != nil {
-			return err
-		}
-	}
-
-	for _, chk := range renderable {
-		if err := h.handleDaemonSet(ctx, owner, chk.pool, chk.imagePath, keptStaleDaemonSets); err != nil {
-			return err
-		}
-	}
-
-	return nil
+	return renderable, lookupErr
 }
 
 // poolCheck is one node pool that survived the image check, paired with the

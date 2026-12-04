@@ -207,7 +207,7 @@ func (h *driverManagerPatcher) buildDriverPodSpec(pool nodePool, imagePath strin
 	// pod instead, so without this a labeled node would schedule two driver
 	// pods racing to install the kernel module.
 	var affinity *corev1.Affinity
-	if h.rdsBindingEnabled && !pool.rds {
+	if h.rdsBindingEnabled && !pool.rds && pool.kmdVersion == "" {
 		affinity = rdsExclusionAffinity()
 	}
 

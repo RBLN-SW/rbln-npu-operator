@@ -4,12 +4,14 @@ import (
 	"context"
 	"fmt"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -539,12 +541,18 @@ func newTestDaemonSetWithStatus(name, instanceName, poolName string, status apps
 // registry checking see the same DaemonSets they would if no check were
 // wired in at all.
 type fakeChecker struct {
+	kmd      registry.KMDImage
+	kmdErr   error
 	verdicts map[string]registry.Verdict
 	calls    []string
 	// secretsLens records len(pullSecrets) for each Check call, same index
 	// as calls, so pull-secret tests can assert on it without comparing
 	// corev1.Secret values.
 	secretsLens []int
+}
+
+func (f *fakeChecker) ResolveKMD(_ context.Context, _ string, _ []corev1.Secret) (registry.KMDImage, error) {
+	return f.kmd, f.kmdErr
 }
 
 func (f *fakeChecker) Check(_ context.Context, imageRef string, pullSecrets []corev1.Secret) (registry.Verdict, error) {
@@ -1142,5 +1150,81 @@ func TestDriverManagerPatcher_Patch_RefusesCrossInstanceDaemonSetCollision(t *te
 	}
 	if got := after.Labels[driverManagerInstanceLabelKey]; got != siblingInstance {
 		t.Fatalf("colliding DaemonSet instance label = %q, want unchanged %q", got, siblingInstance)
+	}
+}
+
+func TestV4ReconcileSeparatesKMDAndTemplateRevision(t *testing.T) {
+	scheme := newTestScheme(t)
+	node := familyNode("worker", "atom")
+	node.Labels[rdsPresentLabelKey] = "true"
+	owner := newTestOwner()
+	owner.Spec.Version = "4.0.0"
+	owner.Spec.Env = []corev1.EnvVar{{Name: "USER_OPTION", Value: "on"}, {Name: driverConfigDigestEnv, Value: "old"}}
+	c := newFakeClient(t, scheme, node)
+	checker := &fakeChecker{kmd: registry.KMDImage{
+		Reference: "example.com/driver@sha256:" + strings.Repeat("a", 64), Version: "4.1.0",
+	}}
+	patcher, err := NewDriverManagerPatcher(c, c, logf.Log, testNamespace, owner, scheme, checker, "", []corev1.Node{*node}, drivermanager.NPUPodEvictionPolicy{}, true, nil, SystemProbeImage{Reference: testSystemProbeImage})
+	if err != nil {
+		t.Fatal(err)
+	}
+	readDS := func() appsv1.DaemonSet {
+		t.Helper()
+		var list appsv1.DaemonSetList
+		if err := c.List(t.Context(), &list); err != nil {
+			t.Fatal(err)
+		}
+		if len(list.Items) != 1 {
+			t.Fatalf("driver pools = %d", len(list.Items))
+		}
+		return list.Items[0]
+	}
+	render := func() appsv1.DaemonSet {
+		t.Helper()
+		if err := patcher.Patch(t.Context(), owner); err != nil {
+			t.Fatal(err)
+		}
+		return readDS()
+	}
+	first := render()
+	template := first.Spec.Template
+	manager, driver := template.Spec.InitContainers[0], template.Spec.Containers[0]
+	if driver.Image != checker.kmd.Reference || template.Annotations[consts.DriverKMDVersionAnnotation] != "4.1.0" || first.Spec.UpdateStrategy.Type != appsv1.OnDeleteDaemonSetStrategyType {
+		t.Fatalf("wrong pinned v4 template: %+v", template)
+	}
+	for _, c := range []corev1.Container{manager, driver} {
+		for _, env := range c.Env {
+			if env.Name == driverConfigDigestEnv || env.Name == rdsBindingEnvName {
+				t.Fatalf("unexpected %s in %s", env.Name, c.Name)
+			}
+		}
+	}
+	if !slices.Contains(manager.Args, "--kmd-version=$(RBLN_TARGET_KMD_VERSION)") {
+		t.Fatalf("manager args = %v", manager.Args)
+	}
+	if !slices.ContainsFunc(manager.Env, func(e corev1.EnvVar) bool {
+		return e.Name == "RBLN_TARGET_KMD_VERSION" && e.ValueFrom != nil && e.ValueFrom.FieldRef != nil && e.ValueFrom.FieldRef.FieldPath == "metadata.annotations['"+consts.DriverKMDVersionAnnotation+"']"
+	}) {
+		t.Fatal("missing KMD annotation fieldRef")
+	}
+	if containerEnvValue(template.Spec.Containers, driver.Name, "USER_OPTION") != "on" {
+		t.Fatal("lost a user env")
+	}
+	if template.Spec.Affinity != nil || template.Spec.NodeSelector[rdsPresentLabelKey] != "" {
+		t.Fatal("v4 base driver still depends on RDS presence")
+	}
+	owner.Spec.Resources.Requests = corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("500m")}
+	second := render()
+	if second.Spec.Template.Annotations[consts.DriverKMDVersionAnnotation] != checker.kmd.Version ||
+		second.Spec.Template.Annotations[driverLastAppliedTemplateHashAnnotation] == template.Annotations[driverLastAppliedTemplateHashAnnotation] {
+		t.Fatal("resource change failed to update only the pod revision")
+	}
+	checker.kmdErr = fmt.Errorf("image config unavailable")
+	owner.Spec.Version = "4.0.1"
+	if err := patcher.Patch(t.Context(), owner); err == nil {
+		t.Fatal("unverified v4 image accepted")
+	}
+	if got := readDS(); got.ResourceVersion != second.ResourceVersion {
+		t.Fatal("metadata failure replaced a working daemonset")
 	}
 }

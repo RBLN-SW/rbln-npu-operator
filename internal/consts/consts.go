@@ -272,7 +272,7 @@ const (
 const RBLNResourceNamePrefix = "rebellions.ai/"
 
 // DriverConfigDigestEnv is stamped by the driver reconciler into the
-// k8s-driver-manager init container of every driver DaemonSet: a hash of the
+// k8s-driver-manager init container of legacy driver DaemonSets: a hash of the
 // driver container only. k8s-driver-manager compares it with the value it
 // stored on the node to decide whether the loaded driver must be replaced, and
 // the upgrade controller compares pod and DaemonSet values to decide whether a
@@ -280,11 +280,15 @@ const RBLNResourceNamePrefix = "rebellions.ai/"
 // unchanged on purpose, so they update the DaemonSet without rolling the fleet.
 const DriverConfigDigestEnv = "DRIVER_CONFIG_DIGEST"
 
+// DriverKMDVersionAnnotation is the KMD package version read from the v4
+// image. Pods inherit it so admission can compare versions before eviction.
+const DriverKMDVersionAnnotation = "rebellions.ai/driver-kmd-version"
+
 // DriverTemplateHashAnnotation carries the hash of a driver DaemonSet's whole
 // desired pod template. The driver reconciler stamps it on the DaemonSet and
 // on its pod template, so every driver pod records the template it was
 // rendered from. It gates DaemonSet updates, and once a node is in a rollout
-// it decides whether the pod must be recreated: DRIVER_CONFIG_DIGEST alone
+// it decides whether the pod must be recreated: a changed driver revision
 // starts a rollout, but an admitted node's pod is replaced whenever any part
 // of the template changed, so an operator-requested attempt also lands
 // init-container, volume and scheduling changes.

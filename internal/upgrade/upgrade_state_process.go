@@ -29,15 +29,15 @@ func (m *ClusterUpgradeStateManagerImpl) podInSyncWithDS(_ context.Context, n *N
 	if n.IsOrphanedPod() {
 		return false, true, nil
 	}
-	desired, err := m.podManager.GetDaemonSetDriverConfigDigest(n.DriverDaemonSet)
+	desired, err := m.podManager.GetDaemonSetDriverRevision(n.DriverDaemonSet)
 	if err != nil {
 		return false, false, err
 	}
-	actual := m.podManager.GetPodDriverConfigDigest(n.DriverPod)
+	actual := m.podManager.GetPodDriverRevision(n.DriverPod)
 	return actual == desired, false, nil
 }
 
-// Admission compares the driver configuration digest. Once an attempt has
+// Admission compares the KMD version or legacy driver digest. Once an attempt has
 // started, a changed pod template also requires replacement so a retry can
 // pick up fixes to init containers, volumes and scheduling configuration.
 func driverPodTemplateOutdated(n *NodeUpgradeState) bool {
@@ -357,17 +357,17 @@ func (m *ClusterUpgradeStateManagerImpl) processPodRestartNode(ctx context.Conte
 	return m.executeNodePlan(ctx, n, decideNode(UpgradeStatePodRestartRequired, observed), restart)
 }
 
-func (m *ClusterUpgradeStateManagerImpl) currentDriverConfigDigest(n *NodeUpgradeState) (string, error) {
+func (m *ClusterUpgradeStateManagerImpl) currentDriverRevision(n *NodeUpgradeState) (string, error) {
 	if n.DriverDaemonSet == nil {
 		return "", nil
 	}
-	return m.podManager.GetDaemonSetDriverConfigDigest(n.DriverDaemonSet)
+	return m.podManager.GetDaemonSetDriverRevision(n.DriverDaemonSet)
 }
 
 // The first observation records the attempted revision without waking the
 // node. Only a later revision change or an explicit request retries it.
 func (m *ClusterUpgradeStateManagerImpl) newRevisionPushed(ctx context.Context, n *NodeUpgradeState) (bool, error) {
-	desired, err := m.currentDriverConfigDigest(n)
+	desired, err := m.currentDriverRevision(n)
 	if err != nil || desired == "" {
 		return false, err
 	}

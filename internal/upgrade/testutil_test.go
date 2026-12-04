@@ -31,11 +31,11 @@ type mockPodManager struct {
 	restartedPods   []*corev1.Pod
 }
 
-func (m *mockPodManager) GetPodDriverConfigDigest(_ *corev1.Pod) string {
+func (m *mockPodManager) GetPodDriverRevision(_ *corev1.Pod) string {
 	return m.podDigest
 }
 
-func (m *mockPodManager) GetDaemonSetDriverConfigDigest(_ *appsv1.DaemonSet) (string, error) {
+func (m *mockPodManager) GetDaemonSetDriverRevision(_ *appsv1.DaemonSet) (string, error) {
 	return m.dsDigest, m.dsDigestErr
 }
 

@@ -34,6 +34,7 @@ type DriverPatcher interface {
 // The error return is diagnostic detail for the verdict, not a failure.
 type ImageChecker interface {
 	Check(ctx context.Context, imageRef string, pullSecrets []corev1.Secret) (registry.Verdict, error)
+	ResolveKMD(ctx context.Context, imageRef string, pullSecrets []corev1.Secret) (registry.KMDImage, error)
 }
 
 // MissingImagePool identifies a pool whose composed driver image is absent

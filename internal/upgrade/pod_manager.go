@@ -21,8 +21,8 @@ import (
 )
 
 type PodManagerInterface interface {
-	GetPodDriverConfigDigest(*corev1.Pod) string
-	GetDaemonSetDriverConfigDigest(*appsv1.DaemonSet) (string, error)
+	GetPodDriverRevision(*corev1.Pod) string
+	GetDaemonSetDriverRevision(*appsv1.DaemonSet) (string, error)
 	ScheduleCheckOnPodCompletion(context.Context, *PodManagerConfig) error
 	SchedulePodEviction(context.Context, *PodManagerConfig) error
 	SchedulePodsRestart(context.Context, []*corev1.Pod) error
@@ -45,7 +45,10 @@ func NewPodManager(k kubernetes.Interface, p *NodeUpgradeStateProvider, f PodDel
 	return &PodManager{k8sInterface: k, nodeUpgradeStateProvider: p, podDeletionFilter: f}
 }
 
-func driverConfigDigestOf(containers []corev1.Container) string {
+func driverRevision(annotations map[string]string, containers []corev1.Container) string {
+	if version := annotations[consts.DriverKMDVersionAnnotation]; version != "" {
+		return "kmd:" + version
+	}
 	for _, c := range containers {
 		for _, e := range c.Env {
 			if e.Name == consts.DriverConfigDigestEnv {
@@ -56,20 +59,20 @@ func driverConfigDigestOf(containers []corev1.Container) string {
 	return ""
 }
 
-func (m *PodManager) GetPodDriverConfigDigest(p *corev1.Pod) string {
+func (m *PodManager) GetPodDriverRevision(p *corev1.Pod) string {
 	if p == nil {
 		return ""
 	}
-	return driverConfigDigestOf(p.Spec.InitContainers)
+	return driverRevision(p.Annotations, p.Spec.InitContainers)
 }
 
-func (m *PodManager) GetDaemonSetDriverConfigDigest(ds *appsv1.DaemonSet) (string, error) {
+func (m *PodManager) GetDaemonSetDriverRevision(ds *appsv1.DaemonSet) (string, error) {
 	if ds == nil {
 		return "", errors.New("driver DaemonSet is missing")
 	}
-	value := driverConfigDigestOf(ds.Spec.Template.Spec.InitContainers)
+	value := driverRevision(ds.Spec.Template.Annotations, ds.Spec.Template.Spec.InitContainers)
 	if value == "" {
-		return "", fmt.Errorf("DaemonSet %s/%s has no %s", ds.Namespace, ds.Name, consts.DriverConfigDigestEnv)
+		return "", fmt.Errorf("DaemonSet %s/%s has no %s or %s", ds.Namespace, ds.Name, consts.DriverKMDVersionAnnotation, consts.DriverConfigDigestEnv)
 	}
 	return value, nil
 }

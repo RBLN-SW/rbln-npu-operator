@@ -3,6 +3,7 @@ package components
 import (
 	"context"
 	"fmt"
+	"slices"
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -41,22 +42,11 @@ func (h *driverManagerPatcher) handleDaemonSet(
 		return err
 	}
 
-	driverConfigDigest := k8sutil.GetObjectHash(ds.Spec.Template.Spec.Containers)
-	digestEnv := corev1.EnvVar{Name: driverConfigDigestEnv, Value: driverConfigDigest}
-	ds.Spec.Template.Spec.InitContainers[0].Env = upsertEnvVar(ds.Spec.Template.Spec.InitContainers[0].Env, digestEnv)
-	// The driver container records the digest in the host's rbln-driver.state
-	// after a successful install, which is what lets k8s-driver-manager skip
-	// the reinstall on the next pod start. Stamped only after the hash above
-	// is taken: the hash covers this very container, so a digest inside its
-	// env would be an input to itself.
-	for i := range ds.Spec.Template.Spec.Containers {
-		if ds.Spec.Template.Spec.Containers[i].Name == driverManagerContainer {
-			ds.Spec.Template.Spec.Containers[i].Env = upsertEnvVar(ds.Spec.Template.Spec.Containers[i].Env, digestEnv)
-		}
+	if pool.kmdVersion != "" {
+		stampKMDVersion(ds, pool.kmdVersion)
+	} else {
+		stampLegacyDriverDigest(ds)
 	}
-	ds.Annotations = k8sutil.MergeMaps(ds.Annotations, map[string]string{
-		driverLastAppliedHashAnnotation: driverConfigDigest,
-	})
 	stampTemplateHash(ds)
 
 	current, err := h.getDaemonSet(ctx, ds.Name)
@@ -100,6 +90,43 @@ func (h *driverManagerPatcher) handleDaemonSet(
 	return nil
 }
 
+func stampKMDVersion(ds *appsv1.DaemonSet, version string) {
+	stamp := map[string]string{consts.DriverKMDVersionAnnotation: version}
+	ds.Annotations = k8sutil.MergeMaps(ds.Annotations, stamp)
+	ds.Spec.Template.Annotations = k8sutil.MergeMaps(ds.Spec.Template.Annotations, stamp)
+	manager := &ds.Spec.Template.Spec.InitContainers[0]
+	// The flag also makes an older manager stop before running its legacy
+	// uninstall logic. An env var alone would be silently ignored.
+	manager.Args = append(manager.Args, "--kmd-version=$(RBLN_TARGET_KMD_VERSION)")
+	manager.Env = append(manager.Env, corev1.EnvVar{Name: "RBLN_TARGET_KMD_VERSION", ValueFrom: &corev1.EnvVarSource{
+		FieldRef: &corev1.ObjectFieldSelector{APIVersion: "v1", FieldPath: "metadata.annotations['" + consts.DriverKMDVersionAnnotation + "']"},
+	}})
+	driver := &ds.Spec.Template.Spec.Containers[0]
+	// These values belong to the image or to the separate RDS container.
+	driver.Env = slices.DeleteFunc(driver.Env, func(e corev1.EnvVar) bool {
+		return e.Name == driverConfigDigestEnv || e.Name == "KMD_VERSION" || e.Name == rdsBindingEnvName
+	})
+}
+
+func stampLegacyDriverDigest(ds *appsv1.DaemonSet) {
+	driverConfigDigest := k8sutil.GetObjectHash(ds.Spec.Template.Spec.Containers)
+	digestEnv := corev1.EnvVar{Name: driverConfigDigestEnv, Value: driverConfigDigest}
+	ds.Spec.Template.Spec.InitContainers[0].Env = upsertEnvVar(ds.Spec.Template.Spec.InitContainers[0].Env, digestEnv)
+	// The driver container records the digest in the host's rbln-driver.state
+	// after a successful install, which is what lets k8s-driver-manager skip
+	// the reinstall on the next pod start. Stamped only after the hash above
+	// is taken: the hash covers this very container, so a digest inside its
+	// env would be an input to itself.
+	for i := range ds.Spec.Template.Spec.Containers {
+		if ds.Spec.Template.Spec.Containers[i].Name == driverManagerContainer {
+			ds.Spec.Template.Spec.Containers[i].Env = upsertEnvVar(ds.Spec.Template.Spec.Containers[i].Env, digestEnv)
+		}
+	}
+	ds.Annotations = k8sutil.MergeMaps(ds.Annotations, map[string]string{
+		driverLastAppliedHashAnnotation: driverConfigDigest,
+	})
+}
+
 func (h *driverManagerPatcher) getDaemonSet(ctx context.Context, name string) (*appsv1.DaemonSet, error) {
 	current := &appsv1.DaemonSet{}
 	err := h.client.Get(ctx, client.ObjectKey{Name: name, Namespace: h.namespace}, current)
@@ -111,8 +138,8 @@ func (h *driverManagerPatcher) getDaemonSet(ctx context.Context, name string) (*
 
 // stampTemplateHash records the hash of the desired pod spec on the DaemonSet
 // and on its pod template. It is the update gate: unlike DRIVER_CONFIG_DIGEST,
-// which covers only the driver container and decides driver reinstall and
-// rollout, this hash covers the whole pod spec so that init-container, volume
+// which identifies the legacy install, this hash covers the whole pod spec
+// so that init-container, volume
 // and scheduling changes still reach the DaemonSet. The pod template copy is
 // what the upgrade controller reads off a running pod to decide whether an
 // admitted node's pod must be recreated. The stamp lives in template metadata,
@@ -135,7 +162,9 @@ func (h *driverManagerPatcher) shouldSkipDaemonSetUpdate(current, desired *appsv
 		return false
 	}
 	desiredHash := desired.Annotations[driverLastAppliedTemplateHashAnnotation]
-	if current.Annotations[driverLastAppliedTemplateHashAnnotation] != desiredHash ||
+	if current.Spec.Template.Annotations[consts.DriverKMDVersionAnnotation] != desired.Spec.Template.Annotations[consts.DriverKMDVersionAnnotation] ||
+		current.Annotations[consts.DriverKMDVersionAnnotation] != desired.Annotations[consts.DriverKMDVersionAnnotation] ||
+		current.Annotations[driverLastAppliedTemplateHashAnnotation] != desiredHash ||
 		current.Spec.Template.Annotations[driverLastAppliedTemplateHashAnnotation] != desiredHash {
 		return false
 	}

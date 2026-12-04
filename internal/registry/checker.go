@@ -57,7 +57,8 @@ const (
 )
 
 type cacheEntry struct {
-	verdict Verdict
+	kmdImage *KMDImage
+	verdict  Verdict
 	// cause is text, not the original error: that error carries a
 	// *transport.Error retaining its *http.Request -- Authorization header
 	// included -- for the entry's whole TTL (up to an hour). No caller
@@ -132,6 +133,11 @@ func (c *Checker) Check(ctx context.Context, imageRef string, pullSecrets []core
 	ctx, cancel := context.WithTimeout(ctx, c.checkTimeout)
 	defer cancel()
 
+	_, headErr := remote.Head(ref, c.remoteOptions(ctx, pullSecrets)...)
+	return c.record(ctx, imageRef, verdictFromError(headErr), headErr)
+}
+
+func (c *Checker) remoteOptions(ctx context.Context, pullSecrets []corev1.Secret) []remote.Option {
 	opts := []remote.Option{
 		remote.WithContext(ctx),
 		remote.WithAuthFromKeychain(keychainFromPullSecrets(pullSecrets)),
@@ -140,8 +146,7 @@ func (c *Checker) Check(ctx context.Context, imageRef string, pullSecrets []core
 		opts = append(opts, remote.WithTransport(c.transport))
 	}
 
-	_, headErr := remote.Head(ref, opts...)
-	return c.record(ctx, imageRef, verdictFromError(headErr), headErr)
+	return opts
 }
 
 func (c *Checker) cached(imageRef string) (cacheEntry, bool) {

@@ -24,7 +24,7 @@ import (
 	"github.com/RBLN-SW/rbln-npu-operator/internal/consts"
 )
 
-func TestGetPodDriverConfigDigest(t *testing.T) {
+func TestGetPodDriverRevision(t *testing.T) {
 	pm := &PodManager{}
 
 	t.Run("returns the digest stamped on the driver-manager init container", func(t *testing.T) {
@@ -32,7 +32,7 @@ func TestGetPodDriverConfigDigest(t *testing.T) {
 			Name: "k8s-driver-manager",
 			Env:  []corev1.EnvVar{{Name: consts.DriverConfigDigestEnv, Value: "abc123"}},
 		}}}}
-		if got := pm.GetPodDriverConfigDigest(pod); got != "abc123" {
+		if got := pm.GetPodDriverRevision(pod); got != "abc123" {
 			t.Fatalf("digest = %q, want %q", got, "abc123")
 		}
 	})
@@ -41,13 +41,13 @@ func TestGetPodDriverConfigDigest(t *testing.T) {
 	// as an error that strands the node.
 	t.Run("returns empty when the pod carries no digest", func(t *testing.T) {
 		pod := &corev1.Pod{Spec: corev1.PodSpec{InitContainers: []corev1.Container{{Name: "k8s-driver-manager"}}}}
-		if got := pm.GetPodDriverConfigDigest(pod); got != "" {
+		if got := pm.GetPodDriverRevision(pod); got != "" {
 			t.Fatalf("digest = %q, want empty", got)
 		}
 	})
 }
 
-func TestGetDaemonSetDriverConfigDigest(t *testing.T) {
+func TestGetDaemonSetDriverRevision(t *testing.T) {
 	pm := &PodManager{}
 
 	t.Run("returns the digest from the pod template", func(t *testing.T) {
@@ -57,7 +57,7 @@ func TestGetDaemonSetDriverConfigDigest(t *testing.T) {
 				Env:  []corev1.EnvVar{{Name: consts.DriverConfigDigestEnv, Value: "abc123"}},
 			}},
 		}}}}
-		got, err := pm.GetDaemonSetDriverConfigDigest(ds)
+		got, err := pm.GetDaemonSetDriverRevision(ds)
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
@@ -70,7 +70,7 @@ func TestGetDaemonSetDriverConfigDigest(t *testing.T) {
 	// is an operator bug, not a legacy object.
 	t.Run("errors when the template carries no digest", func(t *testing.T) {
 		ds := &appsv1.DaemonSet{ObjectMeta: metav1.ObjectMeta{Name: "rbln-driver-pool"}}
-		if _, err := pm.GetDaemonSetDriverConfigDigest(ds); err == nil {
+		if _, err := pm.GetDaemonSetDriverRevision(ds); err == nil {
 			t.Fatal("expected error for missing digest")
 		}
 	})
@@ -576,11 +576,11 @@ func TestDigestLocation(t *testing.T) {
 		{Name: "first", Env: []corev1.EnvVar{{Name: consts.DriverConfigDigestEnv, Value: "first-digest"}}},
 		{Name: "k8s-driver-manager", Env: []corev1.EnvVar{{Name: consts.DriverConfigDigestEnv, Value: "second-digest"}}},
 	}}}
-	if got := pm.GetPodDriverConfigDigest(pod); got != "first-digest" {
+	if got := pm.GetPodDriverRevision(pod); got != "first-digest" {
 		t.Fatalf("digest precedence changed: %q", got)
 	}
 	ds := &appsv1.DaemonSet{Spec: appsv1.DaemonSetSpec{Template: corev1.PodTemplateSpec{Spec: pod.Spec}}}
-	if got, err := pm.GetDaemonSetDriverConfigDigest(ds); err != nil || got != "first-digest" {
+	if got, err := pm.GetDaemonSetDriverRevision(ds); err != nil || got != "first-digest" {
 		t.Fatalf("DaemonSet digest=%q, err=%v", got, err)
 	}
 }
@@ -678,5 +678,30 @@ func TestPodCompletionRejectsMissingPolicyBeforeReadingPods(t *testing.T) {
 	}
 	if len(cs.Actions()) != 0 {
 		t.Fatal("missing policy must not turn into an all-pods query")
+	}
+}
+
+func TestKMDRevisionAcrossRolloutAndMigration(t *testing.T) {
+	manager := &ClusterUpgradeStateManagerImpl{podManager: &PodManager{}}
+	template := corev1.PodTemplateSpec{ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{
+		consts.DriverKMDVersionAnnotation: "4.1.0", consts.DriverTemplateHashAnnotation: "new-template",
+	}}}
+	node := &NodeUpgradeState{
+		DriverDaemonSet: &appsv1.DaemonSet{Spec: appsv1.DaemonSetSpec{Template: template}},
+		DriverPod: &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{
+			consts.DriverKMDVersionAnnotation: "4.1.0", consts.DriverTemplateHashAnnotation: "old-template",
+		}}},
+	}
+	if same, _, err := manager.podInSyncWithDS(t.Context(), node); err != nil || !same || !driverPodTemplateOutdated(node) {
+		t.Fatalf("unchanged KMD should allow a distinct template: same=%t err=%v", same, err)
+	}
+	node.DriverPod.Annotations[consts.DriverKMDVersionAnnotation] = "4.0.0"
+	if same, _, err := manager.podInSyncWithDS(t.Context(), node); err != nil || same {
+		t.Fatalf("changed KMD: same=%t err=%v", same, err)
+	}
+	delete(node.DriverPod.Annotations, consts.DriverKMDVersionAnnotation)
+	node.DriverPod.Spec.InitContainers = []corev1.Container{{Env: []corev1.EnvVar{{Name: consts.DriverConfigDigestEnv, Value: "4.1.0"}}}}
+	if same, _, err := manager.podInSyncWithDS(t.Context(), node); err != nil || same {
+		t.Fatalf("legacy migration: same=%t err=%v", same, err)
 	}
 }
