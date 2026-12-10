@@ -182,6 +182,29 @@ func TestDRAKubeletPluginCleanUp(t *testing.T) {
 	assertNoNodeViewerRBAC(t, c, name)
 }
 
+func TestDRAAndDCMStartupIgnoresImageVersion(t *testing.T) {
+	digest := "sha256:" + strings.Repeat("a", 64)
+	for _, version := range []string{"v0.2.1", "v0.3.0-rc3@" + digest, digest} {
+		t.Run(version, func(t *testing.T) {
+			owner := newDeviceConfigManagerOwner()
+			owner.Spec.DRAKubeletPlugin.Enabled = true
+			owner.Spec.DRAKubeletPlugin.Version = version
+			scheme := newTestScheme(t)
+			c := newFakeClient(t, scheme)
+			for _, p := range []Patcher{
+				NewDRAKubeletPluginPatcher(c, logf.Log, testNamespace, &owner.Spec, scheme, ""),
+				NewDeviceConfigManagerPatcher(c, logf.Log, testNamespace, &owner.Spec, scheme, ""),
+			} {
+				if err := p.Patch(t.Context(), owner); err != nil {
+					t.Fatal(err)
+				}
+				ds := assertDaemonSetBasics(t, c, p.ComponentName(), owner.Name)
+				assertGateInitContainer(t, ds, consts.DriverInstallationGate)
+			}
+		})
+	}
+}
+
 func TestDRAKubeletPluginGatePolicyDefault(t *testing.T) {
 	scheme := newTestScheme(t)
 	c := newFakeClient(t, scheme)

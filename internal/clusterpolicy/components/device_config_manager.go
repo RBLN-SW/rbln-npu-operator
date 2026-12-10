@@ -161,10 +161,9 @@ func (h *deviceConfigManagerPatcher) handleClusterRoleBinding(ctx context.Contex
 func (h *deviceConfigManagerPatcher) buildPodSpec(owner *rblnv1beta1.RBLNClusterPolicy) *corev1.PodSpec {
 	// Only driver readiness: toolkit and partition readiness depend on work
 	// this manager performs and would create a circular startup dependency.
-	initContainer := buildGateInitContainer(consts.RBLNDeviceConfigManagerName, owner.Spec.Validator)
-	managed := owner.Spec.DRAKubeletPlugin.IsEnabled() && !legacyDRAStartup(owner.Spec.DRAKubeletPlugin.Version)
-	if managed {
-		initContainer = buildGateInitContainer(consts.DriverInstallationGate, owner.Spec.Validator)
+	gate := consts.RBLNDeviceConfigManagerName
+	if owner.Spec.DRAKubeletPlugin.IsEnabled() {
+		gate = consts.DriverInstallationGate
 	}
 
 	defaultWorkload := owner.Spec.WorkloadType
@@ -230,7 +229,7 @@ func (h *deviceConfigManagerPatcher) buildPodSpec(owner *rblnv1beta1.RBLNCluster
 			hostPathVolume("host-sys", "/sys", corev1.HostPathDirectory),
 			hostPathVolume("host-root", "/", corev1.HostPathDirectory),
 		}).
-		WithInitContainers([]*corev1.Container{initContainer}).
+		WithInitContainers([]*corev1.Container{buildGateInitContainer(gate, owner.Spec.Validator)}).
 		WithContainers([]*corev1.Container{managerContainer}).
 		Build()
 }

@@ -5,8 +5,6 @@ import (
 	"fmt"
 	"strings"
 
-	utilversion "k8s.io/apimachinery/pkg/util/version"
-
 	"github.com/go-logr/logr"
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
@@ -323,31 +321,7 @@ func (h *draKubeletPluginPatcher) buildDRAContainer() *corev1.Container {
 		Build()
 }
 
-// Released images without managed inventory support retain their original gate.
-func legacyDRAStartup(tag string) bool {
-	tag, _, _ = strings.Cut(tag, "@")
-	v, err := utilversion.ParseSemantic(tag)
-	if err != nil || v.Major() != 0 {
-		return false
-	}
-	if v.Minor() < 3 {
-		return true
-	}
-	return v.Minor() == 3 && v.Patch() == 0 && (v.PreRelease() == "rc1" || v.PreRelease() == "rc2" || v.PreRelease() == "rc3")
-}
-
-// buildPodSpec gates the plugin on partition-aware container readiness or
-// VFIO binding for vm-passthrough nodes.
 func (h *draKubeletPluginPatcher) buildPodSpec(owner *rblnv1beta1.RBLNClusterPolicy) *corev1.PodSpec {
-	initContainer := buildDRAReadyInitContainer(owner.Spec.Validator)
-	initContainer.Env = append(initContainer.Env, corev1.EnvVar{
-		Name: "CLUSTER_POLICY_NAME", Value: owner.Name,
-	})
-	draContainer := h.buildDRAContainer()
-	if !legacyDRAStartup(h.desiredSpec.Version) {
-		initContainer = buildGateInitContainer(consts.DriverInstallationGate, owner.Spec.Validator)
-	}
-
 	return k8sutil.NewPodSpecBuilder().
 		WithServiceAccountName(h.name).
 		WithNodeSelector(map[string]string{"rebellions.ai/npu.deploy.dra-kubelet-plugin": "true"}).
@@ -374,12 +348,9 @@ func (h *draKubeletPluginPatcher) buildPodSpec(owner *rblnv1beta1.RBLNClusterPol
 			hostPathVolume("host-run-rbln", draHostRunRBLNPath, corev1.HostPathDirectoryOrCreate),
 			hostPathVolume("host-usr-bin", draHostUsrBinPath, corev1.HostPathDirectory),
 			hostPathVolume("kubevirt-dra-metadata", draKubeVirtMetadataPath, corev1.HostPathDirectoryOrCreate),
-			// Mounted by the component-gate init container only; the plugin container
-			// relies on the runtime-provided sysfs (see buildDRAContainer).
-			hostPathVolume("host-sys", "/sys", corev1.HostPathDirectory),
 		}).
-		WithInitContainers([]*corev1.Container{initContainer}).
-		WithContainers([]*corev1.Container{draContainer}).
+		WithInitContainers([]*corev1.Container{buildGateInitContainer(consts.DriverInstallationGate, owner.Spec.Validator)}).
+		WithContainers([]*corev1.Container{h.buildDRAContainer()}).
 		Build()
 }
 
