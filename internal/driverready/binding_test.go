@@ -113,3 +113,19 @@ func TestBindingGateDistinguishesConfiguredDriverFromDeployEligibility(t *testin
 func driverConfig(name string, selector map[string]string) *driverapi.RBLNDriver {
 	return &driverapi.RBLNDriver{ObjectMeta: metav1.ObjectMeta{Name: name}, Spec: driverapi.RBLNDriverSpec{NodeSelector: selector}}
 }
+
+func TestInstallationReadyWithNoPartitionMarkerOrDCM(t *testing.T) {
+	root := t.TempDir()
+	node := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "node", Labels: map[string]string{consts.RBLNDriverOwnerLabelKey: "owner", consts.RBLNDeployDriverLabelKey: "true", consts.RBLNPartitionLabelKey: "vf4"}}}
+	p := readyPod()
+	c := Checker{client: fake.NewClientset(node, &p), node: "node", namespace: "operator"}
+	if err := c.CheckInstallation(t.Context(), root); err == nil {
+		t.Fatal("installation accepted before driver marker")
+	}
+	if err := os.WriteFile(filepath.Join(root, ".driver-ctr-ready"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.CheckInstallation(t.Context(), root); err != nil {
+		t.Fatal(err)
+	}
+}

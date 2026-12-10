@@ -162,6 +162,10 @@ func (h *deviceConfigManagerPatcher) buildPodSpec(owner *rblnv1beta1.RBLNCluster
 	// Only driver readiness: toolkit and partition readiness depend on work
 	// this manager performs and would create a circular startup dependency.
 	initContainer := buildGateInitContainer(consts.RBLNDeviceConfigManagerName, owner.Spec.Validator)
+	managed := owner.Spec.DRAKubeletPlugin.IsEnabled() && !legacyDRAStartup(owner.Spec.DRAKubeletPlugin.Version)
+	if managed {
+		initContainer = buildGateInitContainer(consts.DriverInstallationGate, owner.Spec.Validator)
+	}
 
 	defaultWorkload := owner.Spec.WorkloadType
 	if defaultWorkload == "" {

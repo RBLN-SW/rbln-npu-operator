@@ -313,3 +313,5 @@ const DriverManagerEvictionBlockedAnnotation = "rebellions.ai/npu-pod-eviction-b
 // PartitionReadyFileName is written by the device-config-manager once VF
 // partitioning is applied on the node; operand gates wait for it.
 const PartitionReadyFileName = "partition-ready"
+
+const DriverInstallationGate = "driver-installation"

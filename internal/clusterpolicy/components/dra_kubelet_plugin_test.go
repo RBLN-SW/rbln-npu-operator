@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -48,7 +49,7 @@ func TestDRAKubeletPluginPatch(t *testing.T) {
 	// DaemonSet
 	ds := assertDaemonSetBasics(t, c, name, owner.Name)
 	assertNodeSelector(t, ds, "rebellions.ai/npu.deploy.dra-kubelet-plugin")
-	assertGateInitContainer(t, ds, consts.RBLNDRAKubeletPluginName)
+	assertGateInitContainer(t, ds, consts.DriverInstallationGate)
 	assertNodeViewerRBAC(t, c, name, owner.Name)
 
 	mainContainer := ds.Spec.Template.Spec.Containers[0]
@@ -82,29 +83,9 @@ func TestDRAKubeletPluginPatch(t *testing.T) {
 		t.Fatal("ClusterRoleBinding subject should reference the component ServiceAccount")
 	}
 
-	// The component gate retains the VFIO probe and read-only sysfs mount
-	// for vm-passthrough nodes, where toolkit-ready never appears.
 	draReady := ds.Spec.Template.Spec.InitContainers[0]
 	assertPrivileged(t, draReady)
-	if draReady.SecurityContext.RunAsUser == nil || *draReady.SecurityContext.RunAsUser != 0 {
-		t.Fatal("DRA component gate must run as root for the VFIO probe")
-	}
 	assertContainerHasVolumeMount(t, draReady, consts.ValidationsVolumeName)
-	assertContainerHasVolumeMount(t, draReady, "host-sys")
-	for _, m := range draReady.VolumeMounts {
-		switch m.Name {
-		case "host-sys":
-			if !m.ReadOnly {
-				t.Fatal("DRA component gate must mount /sys read-only; it only reads driver symlinks")
-			}
-		case consts.ValidationsVolumeName:
-			if m.MountPropagation == nil || *m.MountPropagation != corev1.MountPropagationHostToContainer {
-				t.Fatal("DRA component gate validations mount must use HostToContainer propagation so a later toolkit-ready is visible")
-			}
-		}
-	}
-	assertPodHasVolume(t, ds.Spec.Template.Spec, "host-sys")
-
 	// No /sys hostPath mount: the privileged container reads the host PCI
 	// tree through the runtime-provided sysfs, and an explicit read-only
 	// mount would shadow the rw sysfs rbln-smi may rely on.
@@ -215,8 +196,13 @@ func TestDRAKubeletPluginGatePolicyDefault(t *testing.T) {
 	if !reflect.DeepEqual(before, after) {
 		t.Fatal("policy default change rolls DRA before claim Unprepare")
 	}
-	if envValue(after.InitContainers[0].Env, "CLUSTER_POLICY_NAME") != owner.Name || envValue(after.InitContainers[0].Env, "DEFAULT_WORKLOAD_TYPE") != "" {
-		t.Fatal("DRA must look up policy default at init time")
+	owner.Spec.DeviceConfigManager.Enabled = true
+	managed := p.buildPodSpec(owner)
+	if !reflect.DeepEqual(managed.Containers[0].Args, before.Containers[0].Args) {
+		t.Fatal("DCM must not change DRA command-line compatibility")
+	}
+	if !slices.Contains(after.InitContainers[0].Args, consts.DriverInstallationGate) {
+		t.Fatal("DRA gate must depend on driver installation only")
 	}
 }
 
