@@ -107,3 +107,31 @@ func (c *Checker) driverConfiguredForNode(ctx context.Context, node *corev1.Node
 	}
 	return false, nil
 }
+
+// CheckInstallation gates managed DRA and DCM on the driver only. Whole-PF
+// passthrough can operate without a managed native driver. VF hosts need it.
+func (c *Checker) CheckInstallation(ctx context.Context, root string) error {
+	node, err := c.client.CoreV1().Nodes().Get(ctx, c.node, metav1.GetOptions{})
+	if err != nil {
+		return err
+	}
+	workload, explicit := node.Labels[consts.RBLNWorkloadConfigLabelKey]
+	if !explicit {
+		// The operator publishes these mutually exclusive deployment labels
+		// according to the resolved policy default, including on DRA-only nodes.
+		if _, vm := node.Labels["rebellions.ai/npu.deploy.sandbox-device-plugin"]; vm {
+			workload = consts.RBLNWorkloadConfigVMPassthrough
+		}
+	}
+	profile, ok := node.Labels[consts.RBLNPartitionLabelKey]
+	if !ok {
+		profile = consts.RBLNPartitionModePF
+	}
+	if workload == consts.RBLNWorkloadConfigVMPassthrough && profile == consts.RBLNPartitionModePF {
+		return c.CheckForBinding(ctx, root)
+	}
+	if err := c.Check(ctx); err != nil {
+		return err
+	}
+	return c.CheckForBinding(ctx, root)
+}

@@ -116,6 +116,10 @@ func newGateCommand(config *rootConfig) *cobra.Command {
 			if err != nil {
 				return err
 			}
+			if component == consts.DriverInstallationGate {
+				return waitForDriverInstallation(cmd.Context(), time.Duration(cfg.sleepIntervalSeconds)*time.Second,
+					func(ctx context.Context) error { return checker.CheckInstallation(ctx, cfg.outputDir) })
+			}
 			rt := defaultGateRuntime()
 			rt.checkDriver = checker.Check
 			rt.checkBindingDriver = func(ctx context.Context) error { return checker.CheckForBinding(ctx, cfg.outputDir) }
@@ -261,5 +265,21 @@ func nodeIsPartitioned(labels map[string]string) (bool, error) {
 		return true, nil
 	default:
 		return false, fmt.Errorf("invalid %s label value %q (want pf, vf1, or vf4)", consts.RBLNPartitionLabelKey, value)
+	}
+}
+
+func waitForDriverInstallation(ctx context.Context, interval time.Duration, check func(context.Context) error) error {
+	for {
+		if err := check(ctx); err == nil {
+			slog.Info("driver installation ready")
+			return nil
+		} else {
+			slog.Info("waiting for driver installation", "err", err)
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(interval):
+		}
 	}
 }
