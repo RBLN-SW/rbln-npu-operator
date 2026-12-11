@@ -37,8 +37,9 @@ func (f *fakeDriverPatcher) Patch(_ context.Context, _ *rebellionsaiv1alpha1.RBL
 func (f *fakeDriverPatcher) PoolStatuses(_ context.Context) ([]rebellionsaiv1alpha1.RBLNDriverPoolStatus, error) {
 	return f.pools, f.poolsErr
 }
-func (f *fakeDriverPatcher) ComponentName() string      { return f.name }
-func (f *fakeDriverPatcher) ComponentNamespace() string { return "" }
+func (f *fakeDriverPatcher) ComponentName() string                                      { return f.name }
+func (f *fakeDriverPatcher) ComponentNamespace() string                                 { return "" }
+func (f *fakeDriverPatcher) TargetPoolRevisions() map[types.UID]components.PoolRevision { return nil }
 func (f *fakeDriverPatcher) Diagnostics() components.PoolDiagnostics {
 	return components.PoolDiagnostics{}
 }

@@ -143,7 +143,7 @@ func (s *DriverService) PatchComponents(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("gate rbln-smd on driver DaemonSets: %w", err)
 	}
-	if err := s.smd.Patch(ctx, s.singleton, len(pools) > 0); err != nil {
+	if err := s.smd.Patch(ctx, s.singleton, len(pools) > 0, s.driverManager.TargetPoolRevisions()); err != nil {
 		return fmt.Errorf("patch rbln-smd: %w", err)
 	}
 	return nil
