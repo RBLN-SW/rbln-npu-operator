@@ -27,6 +27,11 @@ helm template rbln-npu-operator \
 Check component images, allocation method, and every `RBLNDriver` version and
 node selector. Rendering does not execute hooks or verify installed CRDs.
 
+If you override the DRA image, update the pin to a build that checks the requested
+partition against the live PCI devices before advertising them. DRA starts as
+soon as driver installation is ready, while the device config manager may still
+be configuring partitions. [DRA driver change](https://github.com/RBLN-SW/rbln-k8s-dra-driver/pull/67)
+
 ## 2. Upgrade
 
 ```bash

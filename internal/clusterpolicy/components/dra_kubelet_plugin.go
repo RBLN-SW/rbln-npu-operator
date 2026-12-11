@@ -321,15 +321,7 @@ func (h *draKubeletPluginPatcher) buildDRAContainer() *corev1.Container {
 		Build()
 }
 
-// buildPodSpec gates the plugin on partition-aware container readiness or
-// VFIO binding for vm-passthrough nodes.
 func (h *draKubeletPluginPatcher) buildPodSpec(owner *rblnv1beta1.RBLNClusterPolicy) *corev1.PodSpec {
-	initContainer := buildDRAReadyInitContainer(owner.Spec.Validator)
-	initContainer.Env = append(initContainer.Env, corev1.EnvVar{
-		Name: "CLUSTER_POLICY_NAME", Value: owner.Name,
-	})
-	draContainer := h.buildDRAContainer()
-
 	return k8sutil.NewPodSpecBuilder().
 		WithServiceAccountName(h.name).
 		WithNodeSelector(map[string]string{"rebellions.ai/npu.deploy.dra-kubelet-plugin": "true"}).
@@ -356,12 +348,9 @@ func (h *draKubeletPluginPatcher) buildPodSpec(owner *rblnv1beta1.RBLNClusterPol
 			hostPathVolume("host-run-rbln", draHostRunRBLNPath, corev1.HostPathDirectoryOrCreate),
 			hostPathVolume("host-usr-bin", draHostUsrBinPath, corev1.HostPathDirectory),
 			hostPathVolume("kubevirt-dra-metadata", draKubeVirtMetadataPath, corev1.HostPathDirectoryOrCreate),
-			// Mounted by the component-gate init container only; the plugin container
-			// relies on the runtime-provided sysfs (see buildDRAContainer).
-			hostPathVolume("host-sys", "/sys", corev1.HostPathDirectory),
 		}).
-		WithInitContainers([]*corev1.Container{initContainer}).
-		WithContainers([]*corev1.Container{draContainer}).
+		WithInitContainers([]*corev1.Container{buildGateInitContainer(consts.DriverInstallationGate, owner.Spec.Validator)}).
+		WithContainers([]*corev1.Container{h.buildDRAContainer()}).
 		Build()
 }
 
