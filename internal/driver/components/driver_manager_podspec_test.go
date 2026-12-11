@@ -772,3 +772,37 @@ func TestSystemProbeDoesNotChangeLegacyManagerEntrypoint(t *testing.T) {
 		t.Fatalf("driver Pod pull secrets (-want +got):\n%s", diff)
 	}
 }
+
+func TestTargetPoolRevisionFollowsRenderedImage(t *testing.T) {
+	h := newTestPatcher(t, "")
+	owner := newTestOwner()
+	pool := nodePool{name: "pool"}
+	ctx := t.Context()
+	if err := h.handleDaemonSet(ctx, owner, pool, "driver:old", false); err != nil {
+		t.Fatal(err)
+	}
+	key := types.NamespacedName{Name: owner.Name + "-" + pool.name, Namespace: testNamespace}
+	ds := &appsv1.DaemonSet{}
+	if err := h.client.Get(ctx, key, ds); err != nil {
+		t.Fatal(err)
+	}
+	ds.UID = "driver-pool"
+	if err := h.client.Update(ctx, ds); err != nil {
+		t.Fatal(err)
+	}
+	const image = "driver:target"
+	// Both the update pass and the subsequent unchanged pass supply the revision.
+	for range 2 {
+		if err := h.handleDaemonSet(ctx, owner, pool, image, false); err != nil {
+			t.Fatal(err)
+		}
+		if err := h.client.Get(ctx, key, ds); err != nil {
+			t.Fatal(err)
+		}
+		hash := ds.Spec.Template.Annotations[consts.DriverTemplateHashAnnotation]
+		got := h.TargetPoolRevisions()["driver-pool"]
+		if hash == "" || got.TemplateHash != hash || got.DriverImage != image {
+			t.Fatalf("target = %+v, want %s %s", got, hash, image)
+		}
+	}
+}

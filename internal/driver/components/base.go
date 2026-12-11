@@ -9,6 +9,7 @@ import (
 	kapierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
@@ -27,6 +28,13 @@ type DriverPatcher interface {
 	// Diagnostics reports pool failures from the last Patch call that
 	// produced no DaemonSet.
 	Diagnostics() PoolDiagnostics
+	TargetPoolRevisions() map[types.UID]PoolRevision
+}
+
+// PoolRevision identifies the driver template admitted for a pool in this reconcile.
+type PoolRevision struct {
+	TemplateHash string
+	DriverImage  string
 }
 
 // ImageChecker reports whether a composed driver image exists in its

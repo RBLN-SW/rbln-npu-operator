@@ -10,6 +10,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	kapierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	rebellionsaiv1alpha1 "github.com/RBLN-SW/rbln-npu-operator/api/v1alpha1"
@@ -41,7 +42,8 @@ type driverManagerPatcher struct {
 	ownedNodes []corev1.Node
 	// diagnostics carries pool failures that produce no DaemonSet, and so
 	// would otherwise be invisible to PoolStatuses.
-	diagnostics PoolDiagnostics
+	diagnostics         PoolDiagnostics
+	targetPoolRevisions map[types.UID]PoolRevision
 }
 
 func NewDriverManagerPatcher(
@@ -96,6 +98,7 @@ func (h *driverManagerPatcher) Patch(ctx context.Context, owner *rebellionsaiv1a
 	// one -- a pool that recovered (image published, family label restored)
 	// would otherwise keep reporting a failure that no longer holds.
 	h.diagnostics = PoolDiagnostics{}
+	clear(h.targetPoolRevisions)
 
 	if err := h.reconcileServiceAccount(ctx, owner); err != nil {
 		return err
@@ -247,6 +250,12 @@ func (h *driverManagerPatcher) fetchPullSecrets(ctx context.Context) []corev1.Se
 		secrets = append(secrets, *secret)
 	}
 	return secrets
+}
+
+// TargetPoolRevisions contains the desired template hash and driver image for each pool
+// rendered in this pass. A pool withheld by image validation has no entry.
+func (h *driverManagerPatcher) TargetPoolRevisions() map[types.UID]PoolRevision {
+	return h.targetPoolRevisions
 }
 
 // Diagnostics returns a copy of the pool failures from the last Patch call,
