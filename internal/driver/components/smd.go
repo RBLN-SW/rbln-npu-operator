@@ -3,6 +3,7 @@ package components
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/go-logr/logr"
@@ -11,6 +12,7 @@ import (
 	kapierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
@@ -64,7 +66,7 @@ func NewSmdPatcher(
 // driverDeployed gates the DaemonSet on "this CR rendered at least one driver
 // DaemonSet": smd runs only where the driver runs, and without a driver there
 // is no version to align to.
-func (h *SmdPatcher) Patch(ctx context.Context, owner *rebellionsaiv1alpha1.RBLNDriver, driverDeployed bool) error {
+func (h *SmdPatcher) Patch(ctx context.Context, owner *rebellionsaiv1alpha1.RBLNDriver, driverDeployed bool, poolRevisions map[types.UID]PoolRevision) error {
 	if err := h.reconcileServiceAccount(ctx, owner); err != nil {
 		return err
 	}
@@ -103,7 +105,7 @@ func (h *SmdPatcher) Patch(ctx context.Context, owner *rebellionsaiv1alpha1.RBLN
 		return err
 	}
 
-	return h.handleDaemonSet(ctx, owner, version)
+	return h.handleDaemonSet(ctx, owner, version, poolRevisions)
 }
 
 // Status reports the smd DaemonSet's readiness; nil when it does not exist.
@@ -144,9 +146,7 @@ func (h *SmdPatcher) smdLabels() map[string]string {
 
 // smdNodeSelector pins smd pods to this instance's driver nodes. The owner
 // label alone scopes the instance; npu.deploy.rbln-smd is additionally
-// required because it is the eviction handle k8s-driver-manager flips to
-// paused-for-driver-upgrade on every driver pod start, which (with OnDelete)
-// is what rolls this pod onto the current template in step with the driver.
+// required so driver-manager can pause SMD while replacing a loaded driver.
 // The key name is that binary's hardcoded contract — do not rename it here
 // alone, and note that a driver-manager predating the rename never flips it.
 func (h *SmdPatcher) smdNodeSelector() map[string]string {
@@ -157,7 +157,7 @@ func (h *SmdPatcher) smdNodeSelector() map[string]string {
 	}
 }
 
-func (h *SmdPatcher) handleDaemonSet(ctx context.Context, owner *rebellionsaiv1alpha1.RBLNDriver, version string) error {
+func (h *SmdPatcher) handleDaemonSet(ctx context.Context, owner *rebellionsaiv1alpha1.RBLNDriver, version string, poolRevisions map[types.UID]PoolRevision) error {
 	podSpec := h.buildPodSpec(version)
 	labels := h.smdLabels()
 
@@ -178,10 +178,7 @@ func (h *SmdPatcher) handleDaemonSet(ctx context.Context, owner *rebellionsaiv1a
 			WithLabelSelectors(labels).
 			WithPodSpec(podSpec).
 			// OnDelete: a template change never replaces a running smd pod.
-			// Replacement rides the driver lifecycle instead — on every driver
-			// pod start k8s-driver-manager evicts this node's smd pod via the
-			// deploy-label flip and the recreated pod picks up the current
-			// template, keeping smd and driver versions aligned per node.
+			// Each node advances only when its driver reaches the target revision.
 			WithUpdateStrategy(appsv1.DaemonSetUpdateStrategy{
 				Type: appsv1.OnDeleteDaemonSetStrategyType,
 			})
@@ -192,7 +189,73 @@ func (h *SmdPatcher) handleDaemonSet(ctx context.Context, owner *rebellionsaiv1a
 		return err
 	}
 	k8sutil.LogReconcileResult(h.log, "Reconciled rbln-smd DaemonSet", res, "namespace", ds.Namespace, "name", ds.Name)
+	return h.recoverSmdPods(ctx, ds, podSpec.Containers[0].Image, poolRevisions)
+}
+
+// An OnDelete SMD Pod can outlive a failed driver installation. Recover it
+// after the local pool's target Driver Pod is serving. Other nodes in the
+// same rollout may still be running the previous driver.
+func (h *SmdPatcher) recoverSmdPods(ctx context.Context, ds *appsv1.DaemonSet, targetImage string, poolRevisions map[types.UID]PoolRevision) error {
+	if len(poolRevisions) == 0 {
+		return nil
+	}
+	var pods corev1.PodList
+	if err := h.apiReader.List(ctx, &pods, client.InNamespace(h.namespace), client.MatchingLabels(h.smdLabels())); err != nil {
+		return err
+	}
+	stale := make([]*corev1.Pod, 0)
+	for i := range pods.Items {
+		p := &pods.Items[i]
+		if p.DeletionTimestamp == nil && p.Spec.NodeName != "" && metav1.IsControlledBy(p, ds) &&
+			slices.ContainsFunc(p.Spec.Containers, func(c corev1.Container) bool { return c.Name == smdName && c.Image != targetImage }) {
+			stale = append(stale, p)
+		}
+	}
+	if len(stale) == 0 {
+		return nil
+	}
+	driverLabels := h.smdLabels()
+	driverLabels[driverManagerAppLabelKey] = driverManagerName
+	var drivers corev1.PodList
+	if err := h.apiReader.List(ctx, &drivers, client.InNamespace(h.namespace), client.MatchingLabels(driverLabels)); err != nil {
+		return err
+	}
+	readyNodes := make(map[string]bool)
+	for i := range drivers.Items {
+		p := &drivers.Items[i]
+		if p.DeletionTimestamp != nil || p.Status.Phase == corev1.PodFailed || p.Status.Phase == corev1.PodSucceeded {
+			continue
+		}
+		// During a pool handover, wait for a single active driver on the node.
+		_, seen := readyNodes[p.Spec.NodeName]
+		readyNodes[p.Spec.NodeName] = !seen && driverAtTargetRevision(p, poolRevisions)
+	}
+	for _, p := range stale {
+		if readyNodes[p.Spec.NodeName] {
+			err := h.client.Delete(ctx, p, client.Preconditions{UID: &p.UID, ResourceVersion: &p.ResourceVersion})
+			if err != nil && !kapierrors.IsNotFound(err) {
+				return fmt.Errorf("replace stale SMD Pod %s on %s: %w", p.Name, p.Spec.NodeName, err)
+			}
+			h.log.Info("Replacing stale SMD Pod after driver recovery", "pod", p.Name, "node", p.Spec.NodeName, "image", targetImage)
+		}
+	}
 	return nil
+}
+
+func driverAtTargetRevision(p *corev1.Pod, poolRevisions map[types.UID]PoolRevision) bool {
+	ref := metav1.GetControllerOf(p)
+	if p.Status.Phase != corev1.PodRunning || ref == nil || ref.Kind != "DaemonSet" || ref.APIVersion != "apps/v1" {
+		return false
+	}
+	target, ok := poolRevisions[ref.UID]
+	if !ok || p.Annotations[consts.DriverTemplateHashAnnotation] != target.TemplateHash {
+		return false
+	}
+	return slices.ContainsFunc(p.Spec.Containers, func(c corev1.Container) bool {
+		return c.Name == driverManagerContainer && c.Image == target.DriverImage
+	}) && slices.ContainsFunc(p.Status.Conditions, func(c corev1.PodCondition) bool {
+		return c.Type == corev1.PodReady && c.Status == corev1.ConditionTrue
+	})
 }
 
 func (h *SmdPatcher) buildPodSpec(version string) *corev1.PodSpec {

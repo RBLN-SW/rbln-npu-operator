@@ -122,6 +122,8 @@ Deploy the operator and validator image from the same release. SMD's init contai
 
 The new main-container command changes `DRIVER_CONFIG_DIGEST` even if the driver image is unchanged. Use the maintenance-window and automatic-upgrade controls described below. Existing `OnDelete` driver and SMD Pods pick up the new gates when recreated. Driver Pods retain the probe revision referenced by their own template.
 
+After a driver rollback, the operator replaces an SMD Pod using an outdated image once the node has a Ready Driver Pod on its target pool revision. Nodes waiting for their upgrade turn keep their current SMD Pods.
+
 Startup probes use immutable ConfigMaps named with a hash of their data. The operator creates the matching ConfigMap before updating a DaemonSet's template reference. It leaves earlier revisions, including the legacy unversioned ConfigMap, untouched so an old template can still create compatible Pods when another pool updates, an image is missing, or reconciliation is interrupted. Old revisions remain until their owning driver CRs are deleted; do not remove a revision while a DaemonSet or Pod still references it. The volume-mount name stays stable: probe-only changes update the Pod template hash, not `DRIVER_CONFIG_DIGEST`, and do not initiate an automatic driver reinstall.
 
 ### Driver Rootfs Mount Propagation

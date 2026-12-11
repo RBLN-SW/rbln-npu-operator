@@ -7,6 +7,7 @@ import (
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	kapierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -99,7 +100,7 @@ func TestSmdPatcher_Patch(t *testing.T) {
 		t.Fatalf("NewSmdPatcher() error: %v", err)
 	}
 
-	if err := p.Patch(ctx, owner, true); err != nil {
+	if err := p.Patch(ctx, owner, true, nil); err != nil {
 		t.Fatalf("Patch() error: %v", err)
 	}
 
@@ -199,7 +200,7 @@ func TestSmdPatcher_Patch_CustomImageCoordinates(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewSmdPatcher() error: %v", err)
 	}
-	if err := p.Patch(ctx, owner, true); err != nil {
+	if err := p.Patch(ctx, owner, true, nil); err != nil {
 		t.Fatalf("Patch() error: %v", err)
 	}
 
@@ -229,7 +230,7 @@ func TestSmdPatcher_Patch_GateOff(t *testing.T) {
 		t.Fatalf("NewSmdPatcher() error: %v", err)
 	}
 
-	if err := p.Patch(ctx, owner, false); err != nil {
+	if err := p.Patch(ctx, owner, false, nil); err != nil {
 		t.Fatalf("Patch() error: %v", err)
 	}
 
@@ -266,7 +267,7 @@ func TestSmdPatcher_Patch_EmptyVersionKeepsExisting(t *testing.T) {
 		t.Fatalf("NewSmdPatcher() error: %v", err)
 	}
 
-	if err := p.Patch(ctx, owner, true); err != nil {
+	if err := p.Patch(ctx, owner, true, nil); err != nil {
 		t.Fatalf("Patch() error: %v", err)
 	}
 
@@ -291,12 +292,12 @@ func TestSmdPatcher_Patch_UpdatesTemplateOnVersionBump(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewSmdPatcher() error: %v", err)
 	}
-	if err := p.Patch(ctx, owner, true); err != nil {
+	if err := p.Patch(ctx, owner, true, nil); err != nil {
 		t.Fatalf("Patch() error: %v", err)
 	}
 
 	owner.Spec.Version = "3.0.0"
-	if err := p.Patch(ctx, owner, true); err != nil {
+	if err := p.Patch(ctx, owner, true, nil); err != nil {
 		t.Fatalf("Patch() after version bump error: %v", err)
 	}
 
@@ -307,6 +308,92 @@ func TestSmdPatcher_Patch_UpdatesTemplateOnVersionBump(t *testing.T) {
 	}
 	if got := ds.Spec.UpdateStrategy.Type; got != appsv1.OnDeleteDaemonSetStrategyType {
 		t.Fatalf("update strategy after update = %q, want OnDelete", got)
+	}
+}
+
+func TestSmdRecoveryFollowsReadyDriverOnEachNode(t *testing.T) {
+	ctx := t.Context()
+	scheme := newTestScheme(t)
+	owner := newSmdTestOwner()
+	c := newFakeClient(t, scheme)
+	smd, err := NewSmdPatcher(c, c, logf.Log, testNamespace, owner, scheme, "", smdTestValidator())
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Start with the SMD template from the failed rollout. Recovery must first
+	// publish the new template, then decide separately for each node.
+	owner.Spec.Version = "0.0.0-sentinel-missing"
+	if err := smd.Patch(ctx, owner, true, nil); err != nil {
+		t.Fatal(err)
+	}
+	ds := &appsv1.DaemonSet{}
+	assertObjectExists(t, c, smdDaemonSetKey(), ds)
+	ds.UID = "smd-ds"
+	if err := c.Update(ctx, ds); err != nil {
+		t.Fatal(err)
+	}
+	oldImage := ds.Spec.Template.Spec.Containers[0].Image
+	owner.Spec.Version = "3.4.1-rc1"
+	currentImage := smd.buildPodSpec(owner.Spec.Version).Containers[0].Image
+	revisions := map[types.UID]PoolRevision{"driver-pool": {TemplateHash: "target", DriverImage: "driver:target"}}
+	tests := []struct {
+		node, revision        string
+		ready                 bool
+		driverOwner, smdOwner types.UID
+		smdImage              string
+		replace               bool
+	}{
+		{"rolled-back", "target", true, "driver-pool", ds.UID, oldImage, true},
+		{"waiting-turn", "previous", true, "driver-pool", ds.UID, oldImage, false},
+		{"driver-starting", "target", false, "driver-pool", ds.UID, oldImage, false},
+		{"already-current", "target", true, "driver-pool", ds.UID, currentImage, false},
+		{"ambiguous", "target", true, "driver-pool", ds.UID, oldImage, false},
+		{"withheld-pool", "target", true, "other-pool", ds.UID, oldImage, false},
+		{"other-smd-owner", "target", true, "driver-pool", "other-smd", oldImage, false},
+	}
+	for _, tc := range tests {
+		smdPod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{
+			Name: "smd-" + tc.node, Namespace: testNamespace, UID: types.UID("smd-" + tc.node), Labels: smd.smdLabels(),
+			OwnerReferences: []metav1.OwnerReference{{APIVersion: "apps/v1", Kind: "DaemonSet", UID: tc.smdOwner, Controller: ptr(true)}},
+		}, Spec: corev1.PodSpec{NodeName: tc.node, Containers: []corev1.Container{{Name: smdName, Image: tc.smdImage}}}}
+		if err := c.Create(ctx, smdPod); err != nil {
+			t.Fatal(err)
+		}
+		driver := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{
+			Name: "driver-" + tc.node, Namespace: testNamespace, Labels: smd.smdLabels(),
+			Annotations:     map[string]string{consts.DriverTemplateHashAnnotation: tc.revision},
+			OwnerReferences: []metav1.OwnerReference{{APIVersion: "apps/v1", Kind: "DaemonSet", UID: tc.driverOwner, Controller: ptr(true)}},
+		}, Spec: corev1.PodSpec{NodeName: tc.node, Containers: []corev1.Container{{Name: driverManagerContainer, Image: "driver:" + tc.revision}}}, Status: corev1.PodStatus{Phase: corev1.PodRunning}}
+		driver.Labels[driverManagerAppLabelKey] = driverManagerName
+		if tc.ready {
+			driver.Status.Conditions = []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}}
+		}
+		if err := c.Create(ctx, driver); err != nil {
+			t.Fatal(err)
+		}
+		if tc.node == "ambiguous" {
+			other := driver.DeepCopy()
+			other.Name, other.ResourceVersion, other.UID = "other-driver", "", ""
+			if err := c.Create(ctx, other); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	for range 2 {
+		if err := smd.Patch(ctx, owner, true, revisions); err != nil {
+			t.Fatal(err)
+		}
+	}
+	assertObjectExists(t, c, smdDaemonSetKey(), ds)
+	if image := ds.Spec.Template.Spec.Containers[0].Image; image != currentImage {
+		t.Fatalf("template image = %s", image)
+	}
+	for _, tc := range tests {
+		key := client.ObjectKey{Namespace: testNamespace, Name: "smd-" + tc.node}
+		err := c.Get(ctx, key, &corev1.Pod{})
+		if tc.replace && !kapierrors.IsNotFound(err) || !tc.replace && err != nil {
+			t.Errorf("%s: want replaced=%t, got %v", tc.node, tc.replace, err)
+		}
 	}
 }
 
@@ -324,7 +411,7 @@ func TestSmdPatcher_Patch_DeletesLegacyDaemonSet(t *testing.T) {
 		t.Fatalf("NewSmdPatcher() error: %v", err)
 	}
 
-	if err := p.Patch(ctx, owner, true); err != nil {
+	if err := p.Patch(ctx, owner, true, nil); err != nil {
 		t.Fatalf("Patch() error: %v", err)
 	}
 
@@ -350,7 +437,7 @@ func TestSmdPatcher_Patch_RefusesCrossInstanceAdoption(t *testing.T) {
 		t.Fatalf("NewSmdPatcher() error: %v", err)
 	}
 
-	err = p.Patch(ctx, owner, true)
+	err = p.Patch(ctx, owner, true, nil)
 	if err == nil || !strings.Contains(err.Error(), "refusing to adopt") {
 		t.Fatalf("expected cross-instance adoption error, got: %v", err)
 	}
