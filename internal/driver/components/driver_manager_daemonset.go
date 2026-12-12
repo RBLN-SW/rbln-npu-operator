@@ -8,6 +8,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	kapierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -57,7 +58,7 @@ func (h *driverManagerPatcher) handleDaemonSet(
 	ds.Annotations = k8sutil.MergeMaps(ds.Annotations, map[string]string{
 		driverLastAppliedHashAnnotation: driverConfigDigest,
 	})
-	stampTemplateHash(ds)
+	revision := stampTemplateHash(ds)
 
 	current, err := h.getDaemonSet(ctx, ds.Name)
 	if err != nil {
@@ -86,6 +87,12 @@ func (h *driverManagerPatcher) handleDaemonSet(
 			ds.Namespace, ds.Name, existingInstance, h.instanceName)
 	}
 
+	if current.UID != "" && current.DeletionTimestamp == nil && metav1.IsControlledBy(current, owner) {
+		if h.targetPoolRevisions == nil {
+			h.targetPoolRevisions = make(map[types.UID]PoolRevision)
+		}
+		h.targetPoolRevisions[current.UID] = PoolRevision{TemplateHash: revision, DriverImage: imagePath}
+	}
 	if h.shouldSkipDaemonSetUpdate(current, ds) {
 		return nil
 	}
