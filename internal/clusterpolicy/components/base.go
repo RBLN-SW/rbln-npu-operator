@@ -183,18 +183,6 @@ func buildRBLNBindingValidationInitContainer(validatorSpec rblnv1beta1.Validator
 		Build()
 }
 
-// buildDRAReadyInitContainer adds the read-only sysfs mount needed by the
-// component gate's VFIO probe on vm-passthrough nodes. Container nodes use
-// toolkit-ready and, when partitioned, partition-ready instead.
-func buildDRAReadyInitContainer(validatorSpec rblnv1beta1.ValidatorSpec) *corev1.Container {
-	container := buildGateInitContainer(consts.RBLNDRAKubeletPluginName, validatorSpec)
-	container.SecurityContext.RunAsUser = ptr(int64(0))
-	container.VolumeMounts = append(container.VolumeMounts, corev1.VolumeMount{
-		Name: "host-sys", MountPath: "/sys", ReadOnly: true,
-	})
-	return container
-}
-
 // ---------------------------------------------------------------------------
 // Shared reconcile helpers
 // ---------------------------------------------------------------------------
